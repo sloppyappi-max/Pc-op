@@ -269,11 +269,50 @@ internal sealed class Bridge
                 var server = RequireServer();
                 if (!Directory.Exists(Path.Combine(server, "@" + mod))) throw new InvalidOperationException("Install the mod on the server first.");
                 if (ServerProcesses(server).Count > 0) throw new InvalidOperationException("Your DayZ Server is already running. Stop it first, then start it again to load the new build.");
-                _server = Process.Start(new ProcessStartInfo(Path.Combine(server, "DayZServer_x64.exe"), Launcher.ServerArgs(mod, Bool(a, "client")))
+                string args;
+                if (a.TryGetProperty("mods", out _))
+                {
+                    // a modded server: every mod in load order
+                    var mods = Folders(a, "mods");
+                    var serverMods = Folders(a, "serverMods");
+                    var missing = mods.Concat(serverMods).Where(m => !Directory.Exists(Path.Combine(server, m))).ToList();
+                    if (missing.Count > 0) throw new InvalidOperationException($"Not in your server folder yet: {string.Join(", ", missing)}. Use \"Set up my server\" on the Modded server page.");
+                    args = Launcher.ServerArgs(mods, serverMods, Int(a, "port", Launcher.Port), Int(a, "cpu", 0));
+                }
+                else args = Launcher.ServerArgs(mod, Bool(a, "client"));
+                _server = Process.Start(new ProcessStartInfo(Path.Combine(server, "DayZServer_x64.exe"), args)
                 {
                     WorkingDirectory = server, UseShellExecute = true,
                 });
                 return new[] { "Started DayZ Server. It takes a minute or two to load; its window shows when it's ready." };
+            }
+            case "workshop.list":
+            {
+                var libs = SteamLocator.Libraries(SteamPath());
+                return await Task.Run(() => Workshop.Find(libs).Select(m => new { id = m.Id, name = m.Name, folder = m.FolderName, path = m.Path, keys = m.Keys }).ToList());
+            }
+            case "server.installMods":
+            {
+                var server = RequireServer();
+                var mods = a.TryGetProperty("mods", out var ml) && ml.ValueKind == JsonValueKind.Array
+                    ? ml.EnumerateArray().Select(m => (Name: Str(m, "name") ?? "", Id: Str(m, "id"))).ToList()
+                    : new List<(string Name, string? Id)>();
+                var bat = Str(a, "bat");
+                var mission = Str(a, "mission");
+                var libs = SteamLocator.Libraries(SteamPath());
+                var log = await Task.Run(() =>
+                {
+                    var l = Workshop.InstallOnServer(libs, server, mods);
+                    if (!string.IsNullOrWhiteSpace(bat)) l.Add(ModFiles.WriteServerFile(server, "start_server.bat", bat.Replace("\r\n", "\n").Replace("\n", "\r\n")));
+                    if (!string.IsNullOrWhiteSpace(mission)) l.Add(Launcher.SetMission(server, mission));
+                    return l;
+                });
+                if (!string.IsNullOrWhiteSpace(mission) && Directory.Exists(Path.Combine(server, "mpmissions", mission)))
+                {
+                    _settings.Mission = mission;
+                    TrySaveSettings();
+                }
+                return new { log, paths = PathsInfo() };
             }
             case "server.status":
             {
@@ -367,7 +406,27 @@ internal sealed class Bridge
                 var game = _settings.DayZDir;
                 if (!SteamLocator.IsGameDir(game)) throw new InvalidOperationException("Set your DayZ game folder first.");
                 if (client && !Directory.Exists(Path.Combine(game!, "@" + mod))) throw new InvalidOperationException("Copy the mod to your DayZ game folder first.");
-                Process.Start(new ProcessStartInfo(Path.Combine(game!, "DayZ_x64.exe"), Launcher.GameArgs(mod, client))
+                string args;
+                if (a.TryGetProperty("mods", out var list) && list.ValueKind == JsonValueKind.Array)
+                {
+                    // a modded server: Workshop mods load straight from Steam's download folder, others from the game folder
+                    var libs = SteamLocator.Libraries(SteamPath());
+                    var paths = new List<string>();
+                    var missing = new List<string>();
+                    foreach (var m in list.EnumerateArray())
+                    {
+                        var name = Str(m, "name") ?? "";
+                        if (!Workshop.ValidFolderName(name)) throw new ArgumentException($"Bad mod folder name: {name}");
+                        var ws = Workshop.FindById(libs, Str(m, "id") ?? "");
+                        if (ws != null) paths.Add(ws);
+                        else if (Directory.Exists(Path.Combine(game!, name))) paths.Add(name);
+                        else missing.Add(name);
+                    }
+                    if (missing.Count > 0) throw new InvalidOperationException($"Your game doesn't have: {string.Join(", ", missing)}. Subscribe to them on the Steam Workshop (or copy them into your DayZ folder).");
+                    args = Launcher.GameArgs(paths, Int(a, "port", Launcher.Port));
+                }
+                else args = Launcher.GameArgs(mod, client);
+                Process.Start(new ProcessStartInfo(Path.Combine(game!, "DayZ_x64.exe"), args)
                 {
                     WorkingDirectory = game, UseShellExecute = true,
                 });
@@ -428,6 +487,18 @@ internal sealed class Bridge
     private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
     private static string? Str(JsonElement a, string name) =>
         a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static int Int(JsonElement a, string name, int fallback) =>
+        a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : fallback;
+
+    /// <summary>A list of mod folder names (@Name) from the editor, checked so they can't point outside the server folder.</summary>
+    private static List<string> Folders(JsonElement a, string name)
+    {
+        if (a.ValueKind != JsonValueKind.Object || !a.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Array) return new();
+        var list = v.EnumerateArray().Select(x => x.GetString() ?? "").ToList();
+        foreach (var f in list) if (!Workshop.ValidFolderName(f)) throw new ArgumentException($"Bad mod folder name: {f}");
+        return list;
+    }
 
     private static bool Bool(JsonElement a, string name) =>
         a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;

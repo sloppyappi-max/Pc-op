@@ -254,6 +254,14 @@ void {MOD}_Tell(PlayerBase player, string text)
     };
   }
 
+  // [id, name, world size in metres, mission folder on the server]. Other maps: pick "Another map" and type them.
+  const MAPS = [
+    ['chernarusplus', 'Chernarus', 15360, 'dayzOffline.chernarusplus'],
+    ['enoch', 'Livonia', 12800, 'dayzOffline.enoch'],
+    ['sakhal', 'Sakhal', 15360, 'dayzOffline.sakhal'],
+    ['custom', 'Another map', 15360, ''],
+  ].map(([id, name, size, mission]) => ({ id, name, size, mission }));
+
   function blankProject() {
     return {
       v: 1,
@@ -272,6 +280,9 @@ void {MOD}_Tell(PlayerBase player, string text)
         broadcast: { enabled: false, minutes: 20, title: 'Server', messages: [] },
       },
       objects: [],
+      removals: [],
+      world: { map: 'chernarusplus', mission: 'dayzOffline.chernarusplus', size: 15360 },
+      modded: { enabled: false, mods: [], port: 2302, cpu: '', autoRestart: true, scheduled: false },
       scripts: { game: '', world: '', mission: '' },
       assets: [],
       loot: {},
@@ -389,16 +400,32 @@ void {MOD}_Tell(PlayerBase player, string text)
     'Base / map edit': () => {
       const p = blankProject();
       p.meta.name = 'MyMapEdits';
+      p.meta.description = 'Clears a spot by the coast and builds a small camp on it.';
+      p.removals.push({ type: '', pos: '6560 0 2440', radius: 25 });
       p.objects.push(
-        { type: 'Land_Mil_Tent_Big1_1', pos: '6560.0 6.0 2440.0', ori: '0 0 0' },
-        { type: 'Land_Container_1Bo', pos: '6575.0 6.0 2440.0', ori: '90 0 0' },
+        { type: 'Land_Mil_Tent_Big1_1', pos: '6560 0 2440', ori: '0 0 0' },
+        { type: 'Land_Container_1Bo', pos: '6575 0 2440', ori: '90 0 0' },
       );
+      return p;
+    },
+    'Modded server starter': () => {
+      const p = blankProject();
+      p.meta.name = 'MyServerPack';
+      p.meta.description = 'Server-side settings for a modded server: safe trader zone, kill feed, restart warnings.';
+      p.modded.enabled = true;
+      p.modded.scheduled = true;
+      // Community Framework: many popular mods need it, so it loads first
+      p.modded.mods.push({ name: '@CF', id: '1559212036', client: true, on: true });
+      Object.assign(p.features, { killfeed: true, joinLeave: true });
+      p.features.restart = { enabled: true, hours: 4, warnings: '30, 15, 5, 1' };
+      p.features.zones = { enabled: true, god: true, message: true, clearAI: true, list: [{ name: 'Trader', pos: '11900 12400', radius: 150 }] };
+      p.server = { hostname: 'My modded server', maxPlayers: '60' };
       return p;
     },
   };
 
   root.DZCatalog = {
-    BASES, CLASS_NAMES, KIND_CATEGORY, SECTIONS, KINDS, CATEGORIES, USAGES, VALUES, SNIPPETS,
+    BASES, CLASS_NAMES, KIND_CATEGORY, SECTIONS, KINDS, CATEGORIES, USAGES, VALUES, SNIPPETS, MAPS,
     LOADOUT_PRESETS, LOADOUT_HANDS, TEMPLATES, blankProject, makeItem, spawnDefaults, baseOf,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

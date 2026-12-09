@@ -162,3 +162,28 @@ input.chg { border-color: var(--accent); }
 body.wide .shell { grid-template-columns: 210px minmax(0, 1fr); }
 body.wide .preview { display: none; }
 @media (max-width: 720px) { body.wide .shell { grid-template-columns: minmax(0, 1fr); } }
+
+/* map editor */
+.tools { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 8px; }
+.tools button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.mapwrap { position: relative; margin-top: 10px; }
+#mapCanvas { display: block; width: 100%; height: min(62vh, 640px); min-height: 360px; border: 1px solid var(--line); border-radius: 8px; background: #12160d; touch-action: none; outline: none; }
+#mapCanvas:focus-visible { box-shadow: 0 0 0 2px var(--khaki); }
+.mapxy, .maplegend { position: absolute; bottom: 10px; background: rgba(18, 22, 13, .86); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; font-size: 13px; pointer-events: none; }
+.mapxy { right: 10px; font-family: 'Cascadia Mono', Consolas, monospace; white-space: pre; }
+.maplegend { left: 10px; display: flex; gap: 12px; flex-wrap: wrap; color: var(--mute); }
+.maplegend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; vertical-align: -1px; }
+.lg-obj { background: #e0702f; }
+.lg-rm { border: 2px dashed #ff8a73; border-radius: 50%; }
+.lg-zone { background: rgba(159, 196, 106, .35); border: 2px solid #9fc46a; border-radius: 50%; }
+.lg-pt { background: #8fc3ff; border-radius: 50%; }
+.mapsel { margin-top: 12px; padding: 12px; background: var(--code); border: 1px solid var(--line); border-radius: 8px; }
+h3 .n { font: 600 13px 'Segoe UI', system-ui, sans-serif; color: var(--mute); background: var(--panel2); border-radius: 10px; padding: 1px 8px; margin-left: 6px; vertical-align: 2px; }
+
+/* modded server */
+table.mods td.num { width: 30px; color: var(--mute); text-align: center; }
+table td.c, table th.c { text-align: center; width: 90px; }
+table.mods tr.off td { opacity: .5; }
+table.mods tr.own td { background: rgba(91, 107, 58, .18); }
+td.rb { white-space: nowrap; }
+@media (max-width: 720px) { #mapCanvas { height: 420px; } .maplegend { display: none; } }

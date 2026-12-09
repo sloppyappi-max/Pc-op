@@ -55,6 +55,34 @@
       return c && r > 0 ? { name: trim(x.name) || 'Safe zone ' + (i + 1), x: c.x, z: c.z, radius: r } : null;
     }).filter(Boolean);
   }
+  // map objects to remove: { type ('' = clear everything), x, y, z, radius }
+  function activeRemovals(p) {
+    return (p.removals || []).map((r) => {
+      const n = String(r.pos || '').trim().split(/[\s,]+/).map(Number).filter((v) => Number.isFinite(v));
+      const c = xz(r.pos);
+      const radius = num(r.radius);
+      if (!c || !(radius > 0)) return null;
+      return { type: trim(r.type), x: c.x, y: n.length >= 3 ? n[1] : 0, z: c.z, radius };
+    }).filter(Boolean);
+  }
+  // Workshop and other mods on a modded server, plus this mod, in load order
+  function activeMods(p) {
+    const m = p.modded;
+    return m && m.enabled ? (m.mods || []).filter((x) => x.on !== false && trim(x.name)) : [];
+  }
+  function serverMods(p, mod, client) {
+    const extra = activeMods(p);
+    const own = '@' + mod;
+    return {
+      client: [...extra.filter((x) => x.client).map((x) => trim(x.name)), ...(client ? [own] : [])],
+      server: [...extra.filter((x) => !x.client).map((x) => trim(x.name)), ...(client ? [] : [own])],
+      workshop: extra.map((x) => ({ name: trim(x.name), id: trim(x.id), client: !!x.client })),
+    };
+  }
+  function launchLine(p, mod, client) {
+    const l = serverMods(p, mod, client);
+    return [l.client.length ? `"-mod=${l.client.join(';')}"` : '', l.server.length ? `"-servermod=${l.server.join(';')}"` : ''].filter(Boolean).join(' ');
+  }
   function hasEffects(e) { return !!e && (num(e.health) || num(e.blood) || num(e.shock) || e.cure || e.bleeding); }
 
   // ---------------------------------------------------------------- scripts
@@ -160,6 +188,76 @@ modded class StaminaHandler
       });
       code += '\t}\n}\n';
       out.world.push({ name: 'ItemEffects.c', code });
+    }
+
+    // ----- 4_World: removed map objects (client + server)
+    const rem = activeRemovals(p);
+    if (rem.length) {
+      let code = `// Map edits: removes buildings, trees and other map objects.
+// The map is loaded on the server and in every player's game, so this runs on both:
+// from MissionServer (server) and MissionGameplay (players). That's why players need this mod too.
+class ${mod}_MapEdits
+{
+	static void Apply()
+	{
+`;
+      rem.forEach((r) => {
+        code += r.type
+          ? `		Remove(${es(r.type)}, "${r.x} ${r.y} ${r.z}", ${r.radius});
+`
+          : `		Clear("${r.x} ${r.y} ${r.z}", ${r.radius});
+`;
+      });
+      code += `	}
+
+	// objects found near a point; a height of 0 means "on the ground"
+	static array<Object> Near(vector pos, float radius)
+	{
+		vector at = pos;
+		if (at[1] == 0)
+			at[1] = GetGame().SurfaceY(at[0], at[2]);
+		array<Object> found = new array<Object>;
+		GetGame().GetObjectsAtPosition(at, radius, found, null);
+		return found;
+	}
+
+	// removes every object of one class near a point
+	static void Remove(string type, vector pos, float radius)
+	{
+		array<Object> found = Near(pos, radius);
+		foreach (Object obj : found)
+		{
+			if (obj && obj.GetType() == type)
+				GetGame().ObjectDelete(obj);
+		}
+	}
+
+	// removes buildings, walls, trees, bushes and rocks in a circle, but never players, items, vehicles or bases
+	static void Clear(vector pos, float radius)
+	{
+		array<Object> found = Near(pos, radius);
+		foreach (Object obj : found)
+		{
+			if (!obj || obj.IsInherited(Man) || obj.IsInherited(ItemBase) || obj.IsInherited(Transport) || obj.IsInherited(BaseBuildingBase))
+				continue;
+			if (obj.IsTree() || obj.IsBush() || obj.IsRock() || obj.IsBuilding() || obj.GetType() == "")
+				GetGame().ObjectDelete(obj);
+		}
+	}
+}
+`;
+      out.world.push({ name: 'MapEdits.c', code });
+      out.mission.push({ name: 'MissionGameplay.c', code:
+`// Applies the map edits in each player's game (the server does the same in MissionServer).
+modded class MissionGameplay
+{
+	override void OnInit()
+	{
+		super.OnInit();
+		${mod}_MapEdits.Apply();
+	}
+}
+` });
     }
 
     // ----- 4_World: indestructible base building
@@ -425,6 +523,7 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
       body += '\t}';
       methods.push(body);
     }
+    if (rem.length) onInit.push(`		${mod}_MapEdits.Apply();`);
     const objs = (p.objects || []).filter((o) => trim(o.type));
     if (objs.length) {
       onInit.push(`		${mod}_SpawnObjects();`);
@@ -434,13 +533,18 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
       body +=
 `	void ${mod}_SpawnObject(string type, vector position, vector orientation)
 	{
-		Object obj = GetGame().CreateObjectEx(type, position, ECE_SETUP | ECE_UPDATEPATHGRAPH | ECE_CREATEPHYSICS);
+		// a height below the ground (like 0) puts the object on the ground
+		vector pos = position;
+		float ground = GetGame().SurfaceY(pos[0], pos[2]);
+		if (pos[1] < ground)
+			pos[1] = ground;
+		Object obj = GetGame().CreateObjectEx(type, pos, ECE_SETUP | ECE_UPDATEPATHGRAPH | ECE_CREATEPHYSICS);
 		if (!obj)
 		{
 			Print("[${mod}] Could not spawn object: " + type);
 			return;
 		}
-		obj.SetPosition(position);
+		obj.SetPosition(pos);
 		obj.SetOrientation(orientation);
 		obj.SetOrientation(obj.GetOrientation());
 		obj.SetFlags(EntityFlags.STATIC, false);
@@ -748,6 +852,25 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
     });
     if (p.loadout && p.loadout.enabled && !lines(p.loadout.items).length && !trim(p.loadout.hands) && !lines(p.loadout.points).length && !p.loadout.fullStats && !p.loadout.clear) warnings.push('Spawn loadout is on but has nothing in it.');
     (p.objects || []).forEach((o, i) => { if (!trim(o.type)) warnings.push(`World object ${i + 1}: no class name, it will be skipped.`); });
+    (p.removals || []).forEach((r, i) => {
+      const label = `Map removal ${i + 1}${trim(r.type) ? ' (' + trim(r.type) + ')' : ''}`;
+      if (trim(r.type) && !validCls(trim(r.type))) errors.push(`${label}: the class name can only use letters, numbers and _.`);
+      if (!xz(r.pos)) warnings.push(`${label}: position should be "x z" or "x y z" numbers. It will be skipped.`);
+      if (!(num(r.radius) > 0)) warnings.push(`${label}: needs a radius in metres. It will be skipped.`);
+      else if (!trim(r.type) && num(r.radius) > 300) warnings.push(`${label}: clearing ${num(r.radius)} m removes a lot of the map. Check that's what you want.`);
+    });
+    if (p.modded && p.modded.enabled) {
+      const seenMods = new Set(['@' + mod.toLowerCase()]);
+      (p.modded.mods || []).forEach((m, i) => {
+        const n = trim(m.name), label = `Modded server, mod ${i + 1}${n ? ' (' + n + ')' : ''}`;
+        if (!n) { errors.push(`${label}: needs a folder name like @CF.`); return; }
+        if (!/^@[A-Za-z0-9_.\-]+$/.test(n)) errors.push(`${label}: folder names start with @ and use letters, numbers, - and _ (no spaces).`);
+        if (seenMods.has(n.toLowerCase())) errors.push(`${label}: this folder is in the list twice${n.toLowerCase() === '@' + mod.toLowerCase() ? ' (it\'s your own mod, which is added for you)' : ''}.`);
+        seenMods.add(n.toLowerCase());
+        if (trim(m.id) && !/^\d+$/.test(trim(m.id))) warnings.push(`${label}: the Workshop ID should be the number at the end of the mod's Workshop link.`);
+      });
+      if (!(num(p.modded.port) > 0)) warnings.push('Modded server: set a port (2302 is the normal one).');
+    }
     for (const k of ['game', 'world', 'mission']) {
       for (const f of scripts[k]) {
         const code = f.code.replace(/\/\/.*$/gm, '').replace(/"(?:\\.|[^"\\])*"/g, '""');
@@ -761,7 +884,8 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
   // ---------------------------------------------------------------- docs
   function needsClient(p, scripts) {
     return (p.items || []).length > 0 || (p.overrides || []).some((o) => trim(o.props)) || (p.recipes || []).length > 0 ||
-      p.features.noStamina || scripts.game.length > 0 || (p.scripts && trim(p.scripts.world)) || (p.assets || []).length > 0;
+      p.features.noStamina || scripts.game.length > 0 || (p.scripts && trim(p.scripts.world)) || (p.assets || []).length > 0 ||
+      activeRemovals(p).length > 0;
   }
 
   function readme(p, mod, client, hasTypes) {
@@ -796,6 +920,7 @@ TURN ON LOOT SPAWNS
      server\\cfgeconomycore_snippet.xml just before </economycore>.
   4. Restart the server. New items appear as the loot economy respawns them.
 ` : ''}
+${moddedReadme(p, mod, client)}
 SIGN IT (for public servers with signature checks)
   Install DayZ Tools from Steam, then double-click sign_mod.bat.
   It creates keys_private\\${mod}.biprivatekey (keep it secret, never upload it),
@@ -810,6 +935,64 @@ IF SOMETHING GOES WRONG
   Script errors name the file and line, for example:  ${mod}/scripts/4_World/${mod}/PlayerBase.c(12)
   Open that file in source\\${mod}, fix it (or fix it in the maker), and build again.
 `;
+  }
+
+  function startBat(p, mod, client) {
+    const m = p.modded, l = serverMods(p, mod, client);
+    const w = p.world || {};
+    const port = Math.round(num(m.port) || 2302);
+    const cpu = num(m.cpu) > 0 ? ` -cpuCount=${Math.round(num(m.cpu))}` : '';
+    const hours = p.features && p.features.restart ? num(p.features.restart.hours) : null;
+    const scheduled = m.scheduled && hours > 0;
+    const args = `-config=serverDZ.cfg -port=${port} -profiles=profiles${cpu} -dologs -adminlog -netlog -freezecheck ${launchLine(p, mod, client)}`;
+    let bat = `@echo off
+rem Starts your modded DayZ server. Put this file in your DayZ Server folder and double-click it.
+rem Made with DayZ Mod Maker for ${mod}.
+rem Map: ${trim(w.mission) || 'set "template" in serverDZ.cfg'}  (serverDZ.cfg: template = "${trim(w.mission)}";)
+rem Players need: ${l.client.join(', ') || 'nothing'}${l.server.length ? `
+rem Server only: ${l.server.join(', ')}` : ''}
+cd /d "%~dp0"
+title DayZ server (${mod})
+
+:start
+echo [%date% %time%] Starting the DayZ server...
+`;
+    if (scheduled) {
+      bat += `start "" DayZServer_x64.exe ${args}
+rem restart every ${hours} hours (matches the restart warnings in the mod)
+timeout /t ${Math.round(hours * 3600)} /nobreak >nul
+echo [%date% %time%] Scheduled restart.
+taskkill /im DayZServer_x64.exe /f >nul 2>&1
+timeout /t 15 /nobreak >nul
+goto start
+`;
+    } else if (m.autoRestart) {
+      bat += `start "" /wait DayZServer_x64.exe ${args}
+echo [%date% %time%] The server stopped. Starting it again in 15 seconds. Close this window to stop.
+timeout /t 15
+goto start
+`;
+    } else {
+      bat += `start "" DayZServer_x64.exe ${args}
+`;
+    }
+    return bat;
+  }
+  function moddedReadme(p, mod, client) {
+    if (!p.modded || !p.modded.enabled) return '';
+    const l = serverMods(p, mod, client);
+    const ws = l.workshop.filter((x) => x.id);
+    return `
+MODDED SERVER
+  server\\start_server.bat starts the server with every mod below, in this load order.
+  Map: ${trim((p.world || {}).mission) || '(not set)'}. In serverDZ.cfg set:  template = "${trim((p.world || {}).mission)}";
+  1. Subscribe to the Workshop mods in Steam, then copy (or link) each one into the DayZ Server folder
+     with the folder names below, and copy each mod's .bikey into the server's keys folder.
+     (DayZ Mod Maker's "Modded server" page does all of this for you on your own PC.)
+  2. Copy @${mod} and start_server.bat into the server folder, then double-click start_server.bat.
+  Players load:      ${l.client.join(';') || '(nothing)'}
+  Server only:       ${l.server.join(';') || '(nothing)'}
+${ws.length ? '  Workshop pages:\n' + ws.map((x) => `    ${x.name.padEnd(22)} https://steamcommunity.com/sharedfiles/filedetails/?id=${x.id}`).join('\n') + '\n' : ''}`;
   }
 
   function buildBat(mod) {
@@ -885,10 +1068,11 @@ ${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<fi
       files.push({ path: 'server/serverDZ_settings.cfg', data:
         '// Settings for serverDZ.cfg (in your DayZ Server folder).\n// Replace the matching lines there, or use "Save to my server" in DayZ Mod Maker.\n' + cfg.join('\n') + '\n' });
     }
+    if (p.modded && p.modded.enabled) files.push({ path: 'server/start_server.bat', data: startBat(p, mod, client).replace(/\n/g, '\r\n') });
     files.push({ path: 'README.txt', data: readme(p, mod, client, !!(types || spawnable)) });
     files.push({ path: 'build_pbo.bat', data: buildBat(mod).replace(/\n/g, '\r\n') });
     files.push({ path: 'sign_mod.bat', data: signBat(mod).replace(/\n/g, '\r\n') });
-    return { mod, pboFiles, files, errors, warnings, client, launch: client ? `-mod=@${mod}` : `-servermod=@${mod}` };
+    return { mod, pboFiles, files, errors, warnings, client, launch: launchLine(p, mod, client), mods: serverMods(p, mod, client) };
   }
 
   function parseEditorExport(text) {
@@ -898,10 +1082,10 @@ ${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<fi
     let m;
     while ((m = re.exec(text))) out.push({ type: m[1], pos: vec(m[2]), ori: vec(m[3]) });
     if (!out.length) {
-      // Also accept JSON exports with "Objects": [{ name|Type, pos|Position, ypr|Orientation }]
+      // Also accept JSON exports (.dze / .json) with "EditorObjects" or "Objects": [{ name|Type, pos|Position, ypr|Orientation }]
       try {
         const j = JSON.parse(text);
-        const arr = Array.isArray(j) ? j : j.Objects || j.objects || [];
+        const arr = Array.isArray(j) ? j : j.EditorObjects || j.Objects || j.objects || [];
         for (const o of arr) {
           const type = o.name || o.Type || o.type;
           const pos = o.pos || o.Position || o.position;
@@ -913,8 +1097,28 @@ ${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<fi
     return out;
   }
 
+  // Removed map objects from DayZ Editor (.dze/JSON "DeletedObjects") or lines of "ClassName x y z".
+  function parseRemovals(text) {
+    const out = [];
+    try {
+      const j = JSON.parse(text);
+      const arr = Array.isArray(j) ? j : j.DeletedObjects || j.EditorDeletedObjects || j.EditorHiddenObjects || j.deletedObjects || j.Deleted || [];
+      for (const o of arr) {
+        const type = o.Type || o.type || o.name || o.Name || '';
+        const pos = o.Position || o.position || o.pos;
+        if (pos && validCls(String(type))) out.push({ type: String(type), pos: vec(Array.isArray(pos) ? pos.join(' ') : pos), radius: 3 });
+      }
+      return out;
+    } catch (e) { /* not JSON */ }
+    for (const line of String(text || '').split(/\r?\n/)) {
+      const m = /^\s*"?([A-Za-z_]\w*)"?[\s,;:]+"?(-?[\d.]+)[\s,]+(-?[\d.]+)(?:[\s,]+(-?[\d.]+))?/.exec(line);
+      if (m) out.push({ type: m[1], pos: m[4] != null ? `${m[2]} ${m[3]} ${m[4]}` : `${m[2]} 0 ${m[3]}`, radius: 3 });
+    }
+    return out;
+  }
+
   root.DZGen = {
-    generate, modId, texPath, parseEditorExport, requiredAddons, parseTypes, typeEntry, chanceLine,
-    SERVER_SETTINGS, cfgValue, xz,
+    generate, modId, texPath, parseEditorExport, parseRemovals, requiredAddons, parseTypes, typeEntry, chanceLine,
+    SERVER_SETTINGS, cfgValue, xz, serverMods, startBat,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -105,6 +105,36 @@ sp2.loadout.items = ['TShirt_Blak'];
 assert(G.generate(sp2, new Map(), known).warnings.some((w) => w.includes('TShirt_Blak')), 'unknown class name warning');
 assert(!G.generate(sp2, new Map()).warnings.some((w) => w.includes('TShirt_Blak')), 'no spelling warning without a loot table');
 
+// map edits: removed objects run on the server and in players' games
+const mp = C.blankProject();
+mp.meta.name = 'MapTest';
+mp.removals = [{ type: 'Land_Mil_Barracks1', pos: '6560 12.5 2440', radius: 5 }, { type: '', pos: '7000 3000', radius: 40 }, { type: 'bad name', pos: '1 1', radius: 1 }];
+const mr = G.generate(mp, new Map());
+const mfile = (n) => (mr.pboFiles.find((f) => f.path.endsWith(n)) || {}).data || '';
+assert(mr.client, 'map removals need the client');
+assert(mfile('MapEdits.c').includes('Remove("Land_Mil_Barracks1", "6560 12.5 2440", 5);') && mfile('MapEdits.c').includes('Clear("7000 0 3000", 40);'), 'MapEdits.c entries');
+assert(mfile('MissionGameplay.c').includes('MapTest_MapEdits.Apply();') && mfile('MissionServer.c').includes('MapTest_MapEdits.Apply();'), 'map edits applied on both sides');
+assert(mr.errors.some((e) => e.includes('bad name')), 'bad removal class name is an error');
+const rj = G.parseRemovals(JSON.stringify({ DeletedObjects: [{ Type: 'Land_Wreck_Volha', Position: [100, 5, 200] }, { Type: 'x y', Position: [1, 2, 3] }] }));
+assert(rj.length === 1 && rj[0].pos === '100 5 200', 'removals from DayZ Editor JSON');
+const rl = G.parseRemovals('Land_Wreck_Uaz 1200.5 33 4500\nLand_Tree 10 20\nnot a line');
+assert(rl.length === 2 && rl[1].pos === '10 0 20', 'removals from text lines');
+
+// modded server: start_server.bat with the mods in load order
+const ms = C.blankProject();
+ms.meta.name = 'Pack';
+ms.items.push(C.makeItem(C.BASES[0], 'Pack_Shirt'));
+ms.modded = { enabled: true, port: 2402, cpu: 4, autoRestart: true, scheduled: false, mods: [
+  { name: '@CF', id: '1559212036', client: true, on: true }, { name: '@ServerTool', id: '', client: false, on: true }, { name: '@Off', id: '', client: true, on: false }] };
+const msr = G.generate(ms, new Map());
+const bat = (msr.files.find((f) => f.path === 'server/start_server.bat') || {}).data || '';
+assert(bat.includes('-port=2402') && bat.includes('-cpuCount=4') && bat.includes('"-mod=@CF;@Pack" "-servermod=@ServerTool"') && !bat.includes('@Off'), 'start_server.bat mods: ' + bat);
+assert(bat.includes('/wait') && bat.includes('goto start') && bat.includes('\r\n'), 'auto restart loop with Windows line ends');
+assert(msr.launch === '"-mod=@CF;@Pack" "-servermod=@ServerTool"', 'launch line ' + msr.launch);
+ms.modded.mods.push({ name: '@CF', client: true, on: true }, { name: 'No At', client: true, on: true }, { name: '@Pack', client: true, on: true });
+const bad = G.generate(ms, new Map()).errors.join(' | ');
+assert(bad.includes('(@CF): this folder is in the list twice') && bad.includes('(No At): folder names start with @') && bad.includes("your own mod"), 'modded validation: ' + bad);
+
 const ed = G.parseEditorExport('SpawnObject("Land_Wall", "1 2 3", "90 0 0");\nSpawnObject( "Land_Tower" , "4.5 6 7", "0 0 0", 1.0);');
 assert(ed.length === 2 && ed[1].pos === '4.5 6 7', 'editor import');
 console.log(failed ? `${failed} check(s) failed` : 'All checks passed');

@@ -6,7 +6,8 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const STORE = 'dzmm.project.v1', STORE_ASSETS = 'dzmm.assets.v1';
   const assets = new Map(); // asset path -> Uint8Array
-  const ui = { sec: 'mod', item: 0, ov: 0, rec: 0, file: '' };
+  const ui = { sec: 'mod', item: 0, ov: 0, rec: 0, file: '',
+    mapTool: 'move', mapCls: '', mapRmCls: '', mapRmR: 3, mapClearR: 30, mapZoneR: 100, mapView: {}, mapViewFor: '', mapSel: null };
   const STORE_DOC = 'dzmm.doc.v1', STORE_TYPES = 'dzmm.types.v1';
   let P = load();
   let last = null;
@@ -98,6 +99,8 @@
     out.items = out.items.map((it) => withDefaults(C.makeItem(C.baseOf(it.base) || C.BASES[0], it.cls), it));
     out.overrides = out.overrides.map((o) => withDefaults(newOverride(), o));
     out.features.zones.list = out.features.zones.list.map((z) => withDefaults({ name: '', pos: '', radius: 100 }, z));
+    out.removals = out.removals.map((r) => withDefaults({ type: '', pos: '', radius: 30 }, r));
+    out.modded.mods = out.modded.mods.map((m) => withDefaults({ name: '', id: '', client: true, on: true }, m));
     return out;
   }
   function load() {
@@ -150,7 +153,7 @@
     for (const [k, v] of Object.entries(j.assetData || {})) assets.set(k, fromB64(v));
     P = p;
     built = null;
-    Object.assign(ui, { item: 0, ov: 0, rec: 0, sec: 'mod' });
+    Object.assign(ui, { item: 0, ov: 0, rec: 0, sec: 'mod', mapSel: null });
     setDoc(path || null, false);
     resetHistory();
     renderAll();
@@ -343,7 +346,8 @@
         f.restart.enabled, f.zones.enabled, f.welcome.enabled, f.broadcast.enabled].filter(Boolean).length || '';
     }],
     ['server', 'Server settings', () => G.SERVER_SETTINGS.filter(([k, t]) => G.cfgValue(t, P.server[k]) != null).length || ''],
-    ['world', 'World objects', () => P.objects.length],
+    ['modded', 'Modded server', () => (P.modded.enabled ? P.modded.mods.filter((m) => m.on !== false && String(m.name).trim()).length || 'on' : '')],
+    ['world', 'Map editor', () => P.objects.length + P.removals.length || ''],
     ['scripts', 'Custom code', () => ['game', 'world', 'mission'].filter((k) => P.scripts[k].trim()).length || ''],
     ['assets', 'Files & textures', () => P.assets.length],
     ['build', 'Build & export', () => (last && last.errors.length ? '!' : '')],
@@ -367,7 +371,8 @@
         ['loadout', 'Spawn loadout', 'What fresh spawns start with, and where they spawn.'],
         ['gameplay', 'Gameplay', 'Safe zones, kill feed, raid protection, restart warnings, unlimited stamina, locked time and weather.'],
         ['server', 'Server settings', 'Server name, slots, first person only, day and night speed (serverDZ.cfg).'],
-        ['world', 'Build on the map', 'Place buildings, walls and props. Paste from DayZ Editor.'],
+        ['world', 'Edit the map', 'Place buildings and props, remove trees, rocks and buildings, drag safe zones and spawn points on a zoomable map.'],
+        ['modded', 'Run a modded server', 'Workshop mods in load order, the map, keys and a start_server.bat, set up for you.'],
         ['scripts', 'Anything else', 'Write your own Enforce Script with ready-made starting points.']]
         .map(([s, t, d]) => `<button class="it" data-act="go" data-v="${s}" style="text-align:left"><b>${t}</b><br><small class="hint">${d}</small></button>`).join('')}
     </div></div>
@@ -675,22 +680,326 @@
       </ul></div>`;
   };
 
-  R.world = () => head('World objects', 'Place buildings, walls, wrecks and props on the map. They spawn every time the server starts.') +
-    `<div class="card"><h3>Objects</h3>
-      ${P.objects.length ? `<div class="scroll"><table><thead><tr><th>Class name</th><th>Position (x y z)</th><th>Rotation (yaw pitch roll)</th><th></th></tr></thead><tbody>
-        ${P.objects.map((o, n) => `<tr><td><input data-k="objects.${n}.type" value="${esc(o.type)}" spellcheck="false" aria-label="Class name"></td>
-          <td><input data-k="objects.${n}.pos" value="${esc(o.pos)}" aria-label="Position"></td>
-          <td><input data-k="objects.${n}.ori" value="${esc(o.ori)}" aria-label="Rotation"></td>
-          <td><button class="small danger" data-act="del-obj" data-v="${n}" aria-label="Remove">✕</button></td></tr>`).join('')}
-      </tbody></table></div>` : '<p class="hint">No objects yet.</p>'}
-      <div class="row" style="margin-top:10px"><button data-act="add-obj">+ Add object</button>${P.objects.length ? '<button class="danger small" data-act="clear-obj">Remove all</button>' : ''}</div>
-      <p class="hint" style="margin-top:10px">Find positions in-game with an admin tool, or on a map site like iZurvive (x and z; y is height, the object is placed on the ground if y is too low).</p>
+  // ------------------------------------------------------------ map editor
+  let mapCtl = null;
+  const mapImages = {}; // picture key -> Image, or false when there is none
+  const mapTool = () => ui.mapTool || 'move';
+  function mapInfo() { return C.MAPS.find((m) => m.id === P.world.map) || C.MAPS[C.MAPS.length - 1]; }
+  function mapSize() { return Number(P.world.size) || mapInfo().size; }
+  function picKey() { return P.world.map === 'custom' ? 'custom:' + String(P.world.mission || '').trim().toLowerCase() : P.world.map; }
+  function posXZ(s) {
+    const n = String(s || '').trim().split(/[\s,]+/).map(Number).filter((v) => Number.isFinite(v));
+    return n.length === 2 ? { x: n[0], z: n[1] } : n.length >= 3 ? { x: n[0], z: n[2] } : null;
+  }
+  // what can be on the map, where it lives in the project, and its position field
+  const MARK = {
+    object: { list: () => P.objects, key: (i) => `objects.${i}.pos`, name: 'Placed object', xyz: true },
+    removal: { list: () => P.removals, key: (i) => `removals.${i}.pos`, name: 'Removal', xyz: true },
+    zone: { list: () => P.features.zones.list, key: (i) => `features.zones.list.${i}.pos`, name: 'Safe zone' },
+    point: { list: () => P.loadout.points || (P.loadout.points = []), key: (i) => `loadout.points.${i}`, name: 'Spawn point' },
+  };
+  function mapMarkers() {
+    const out = [];
+    const add = (kind, i, pos, extra) => { const c = posXZ(pos); if (c) out.push(Object.assign({ kind, i, x: c.x, z: c.z }, extra)); };
+    P.objects.forEach((o, i) => add('object', i, o.pos, { label: o.type || 'Object' }));
+    P.removals.forEach((r, i) => add('removal', i, r.pos, { r: Number(r.radius) || 0, label: r.type ? 'Remove ' + r.type : `Clear ${Number(r.radius) || 0} m` }));
+    if (P.features.zones.enabled) P.features.zones.list.forEach((z, i) => add('zone', i, z.pos, { r: Number(z.radius) || 0, label: z.name || 'Safe zone' }));
+    if (P.loadout.enabled) (P.loadout.points || []).forEach((p, i) => add('point', i, p, { label: 'Spawn point' }));
+    return out;
+  }
+  // keeps every box showing the same setting up to date (the table and the selected-marker panel)
+  function syncInputs(k, v, except) {
+    editor.querySelectorAll('[data-k]').forEach((el) => { if (el !== except && el.dataset.k === k && el.value !== String(v)) el.value = v; });
+  }
+  function mapPlace(x, z) {
+    const t = mapTool();
+    const r = (v, d) => (Number(v) > 0 ? Number(v) : d);
+    let sel = null;
+    if (t === 'place') {
+      const type = String(ui.mapCls || '').trim();
+      if (!type) { toast('Type the class name of the object to place first'); const i = $('#mapOpts input'); if (i) i.focus({ preventScroll: true }); return; }
+      P.objects.push({ type, pos: `${x} 0 ${z}`, ori: '0 0 0' });
+      sel = { kind: 'object', i: P.objects.length - 1 };
+    } else if (t === 'remove') {
+      const type = String(ui.mapRmCls || '').trim();
+      if (!type) { toast('Type the class name of the map object to remove first'); const i = $('#mapOpts input'); if (i) i.focus({ preventScroll: true }); return; }
+      P.removals.push({ type, pos: `${x} 0 ${z}`, radius: r(ui.mapRmR, 3) });
+      sel = { kind: 'removal', i: P.removals.length - 1 };
+    } else if (t === 'clear') {
+      P.removals.push({ type: '', pos: `${x} 0 ${z}`, radius: r(ui.mapClearR, 30) });
+      sel = { kind: 'removal', i: P.removals.length - 1 };
+    } else if (t === 'zone') {
+      const zs = P.features.zones;
+      if (!zs.enabled) { zs.enabled = true; toast('Safe zones turned on (Gameplay page)'); }
+      zs.list.push({ name: `Safe zone ${zs.list.length + 1}`, pos: `${x} ${z}`, radius: r(ui.mapZoneR, 100) });
+      sel = { kind: 'zone', i: zs.list.length - 1 };
+    } else if (t === 'point') {
+      if (!P.loadout.enabled) { P.loadout.enabled = true; toast('Spawn loadout turned on, so players spawn at your points'); }
+      P.loadout.points = filled(P.loadout.points).concat(`${x} ${z}`);
+      sel = { kind: 'point', i: P.loadout.points.length - 1 };
+    }
+    ui.mapSel = sel;
+    mapChanged();
+  }
+  function mapMove(m, x, z, done) {
+    const k = MARK[m.kind].key(m.i);
+    const v = MARK[m.kind].xyz ? `${x} 0 ${z}` : `${x} ${z}`; // moved objects sit on the ground
+    setPath(P, k, v);
+    syncInputs(k, v);
+    if (done) { touch(); changed(); }
+  }
+  function mapSelect(m) {
+    ui.mapSel = m ? { kind: m.kind, i: m.i } : null;
+    const box = $('#mapSel');
+    if (box) box.innerHTML = mapSelHtml();
+  }
+  function mapDelete(m) {
+    MARK[m.kind].list().splice(m.i, 1);
+    ui.mapSel = null;
+    mapChanged();
+  }
+  // after adding or deleting a marker: redraw the map and the lists, keep the map where it is
+  function mapChanged() {
+    touch(); changed();
+    const t = $('#mapTables'), b = $('#mapSel');
+    if (t) t.innerHTML = mapTablesHtml();
+    if (b) b.innerHTML = mapSelHtml();
+    if (mapCtl) mapCtl.select(ui.mapSel);
+  }
+  function mapGo() {
+    const c = posXZ($('#mapGo').value);
+    if (!c || !mapCtl) return toast('Type a position like 6500 2500 (x z) or 6500 10 2500 (x y z)');
+    mapCtl.zoomTo(c.x, c.z, Math.max(ui.mapView.scale || 0, 0.5));
+  }
+  function mountMap() {
+    if (mapCtl) { mapCtl.destroy(); mapCtl = null; }
+    const cv = $('#mapCanvas');
+    if (!cv || !window.DZMap) return;
+    const key = picKey();
+    if (ui.mapViewFor !== key) { ui.mapView = {}; ui.mapViewFor = key; }
+    mapCtl = DZMap.mount(cv, {
+      size: mapSize, view: ui.mapView, image: mapImages[key] || null, markers: mapMarkers, tool: mapTool,
+      onPlace: mapPlace, onMove: mapMove, onSelect: mapSelect, onDelete: mapDelete,
+      onHover: (x, z) => { const el = $('#mapXY'); if (el) el.textContent = `x ${x.toFixed(1)}   z ${z.toFixed(1)}`; },
+    });
+    if (ui.mapSel) mapCtl.select(ui.mapSel);
+    if (mapImages[key] === undefined) {
+      mapImages[key] = false;
+      DZMap.loadPicture(key).then((img) => {
+        if (!img) return;
+        mapImages[key] = img;
+        if (ui.sec === 'world' && picKey() === key) renderEditor();
+      });
+    }
+  }
+
+  const MAP_TOOLS = [
+    ['move', 'Move', 'Drag the map to look around, scroll to zoom. Drag a marker to move it, click it to edit it below; Delete removes it.'],
+    ['place', 'Place object', 'Click the map to place this object, then drag it into the right spot. It spawns on the ground every time the server starts.'],
+    ['remove', 'Remove object', 'Click on a map building, tree, rock or wreck to take it away. Needs its class name: DayZ Editor shows it when you select the object.'],
+    ['clear', 'Clear area', 'Click to clear every tree, bush, rock and building in a circle, for a base, a trader or a race track.'],
+    ['zone', 'Safe zone', 'Click to add a safe zone. Drag it to move it; set its size below.'],
+    ['point', 'Spawn point', 'Click to add a place where fresh players spawn.'],
+  ];
+  function mapOptsHtml() {
+    const t = mapTool();
+    const inp = (f, label, val, o = {}) => `<label class="field" style="${o.w ? 'width:' + o.w : 'flex:1 1 260px;max-width:420px'}"><span>${label}</span><input ${o.num ? 'type="number" step="any" min="0"' : ''} data-on="mapopt" data-f="${f}" value="${esc(val)}" ${o.num ? '' : 'list="classList"'} spellcheck="false" placeholder="${esc(o.ph || '')}"></label>`;
+    const opts = t === 'place' ? inp('mapCls', 'Object to place', ui.mapCls, { ph: 'Land_Mil_Tent_Big1_1' })
+      : t === 'remove' ? inp('mapRmCls', 'Class name to remove', ui.mapRmCls, { ph: 'Land_House_1W01' }) + inp('mapRmR', 'Search radius (m)', ui.mapRmR, { num: 1, w: '150px' })
+        : t === 'clear' ? inp('mapClearR', 'Radius (m)', ui.mapClearR, { num: 1, w: '150px' })
+          : t === 'zone' ? inp('mapZoneR', 'Radius (m)', ui.mapZoneR, { num: 1, w: '150px' }) : '';
+    return `${opts ? `<div class="row end">${opts}</div>` : ''}<p class="hint" style="margin:6px 0 0">${MAP_TOOLS.find((x) => x[0] === t)[2]}</p>`;
+  }
+  function mapSelHtml() {
+    const s = ui.mapSel;
+    if (!s || !MARK[s.kind] || MARK[s.kind].list()[s.i] === undefined) return '<p class="hint" style="margin:0">Click a marker on the map to edit it here.</p>';
+    const i = s.i;
+    let body;
+    if (s.kind === 'object') {
+      const k = `objects.${i}`, o = P.objects[i];
+      body = fld('Class name', k + '.type', o.type, { list: 'classList' }) + fld('Position (x y z)', k + '.pos', o.pos) + fld('Rotation (yaw pitch roll)', k + '.ori', o.ori);
+    } else if (s.kind === 'removal') {
+      const k = `removals.${i}`, r = P.removals[i];
+      body = fld('Class name (empty = everything)', k + '.type', r.type, { list: 'classList' }) + fld('Centre (x y z)', k + '.pos', r.pos) + fld('Radius (m)', k + '.radius', r.radius, { num: 1 });
+    } else if (s.kind === 'zone') {
+      const k = `features.zones.list.${i}`, z = P.features.zones.list[i];
+      body = fld('Name', k + '.name', z.name) + fld('Centre (x z)', k + '.pos', z.pos) + fld('Radius (m)', k + '.radius', z.radius, { num: 1 });
+    } else {
+      body = fld('Position (x z)', `loadout.points.${i}`, P.loadout.points[i]);
+    }
+    return `<div class="row" style="justify-content:space-between;margin-bottom:8px"><b>${MARK[s.kind].name} ${i + 1}</b><button class="small danger" data-act="map-del">Delete</button></div><div class="grid">${body}</div>`;
+  }
+  function mapTablesHtml() {
+    const show = (kind, n) => `<button class="small ghost" data-act="map-show" data-v="${kind}:${n}" title="Show on the map" aria-label="Show on the map">⌖</button>`;
+    const objs = P.objects.length ? `<div class="scroll"><table><thead><tr><th>Class name</th><th>Position (x y z)</th><th>Rotation (yaw pitch roll)</th><th></th></tr></thead><tbody>
+        ${P.objects.map((o, n) => `<tr><td><input data-k="objects.${n}.type" value="${esc(o.type)}" list="classList" spellcheck="false" aria-label="Class name"></td>
+          <td><input data-k="objects.${n}.pos" value="${esc(o.pos)}" spellcheck="false" aria-label="Position"></td>
+          <td><input data-k="objects.${n}.ori" value="${esc(o.ori)}" spellcheck="false" aria-label="Rotation"></td>
+          <td class="rb">${show('object', n)}<button class="small danger" data-act="del-obj" data-v="${n}" aria-label="Remove">✕</button></td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="hint">Nothing placed yet. Pick <b>Place object</b> and click the map, add a row, or import from DayZ Editor.</p>';
+    const rms = P.removals.length ? `<div class="scroll"><table><thead><tr><th>Class name <small class="hint">(empty = everything)</small></th><th>Centre (x y z)</th><th>Radius (m)</th><th></th></tr></thead><tbody>
+        ${P.removals.map((r, n) => `<tr><td><input data-k="removals.${n}.type" value="${esc(r.type)}" list="classList" spellcheck="false" placeholder="everything" aria-label="Class name"></td>
+          <td><input data-k="removals.${n}.pos" value="${esc(r.pos)}" spellcheck="false" aria-label="Centre"></td>
+          <td style="width:120px"><input type="number" step="any" min="0" data-k="removals.${n}.radius" value="${esc(r.radius)}" aria-label="Radius"></td>
+          <td class="rb">${show('removal', n)}<button class="small danger" data-act="del-rm" data-v="${n}" aria-label="Remove">✕</button></td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="hint">Nothing removed. Use <b>Remove object</b> or <b>Clear area</b> on the map.</p>';
+    return `<div class="card wide"><h3>Placed objects <span class="n">${P.objects.length}</span></h3>${objs}
+        <div class="row" style="margin-top:10px"><button data-act="add-obj">+ Add object</button>${P.objects.length ? '<button class="danger small" data-act="clear-obj">Remove all</button>' : ''}</div>
+      </div>
+      <div class="card wide"><h3>Removed from the map <span class="n">${P.removals.length}</span></h3>
+        <p class="hint">Takes away buildings, trees, rocks and wrecks that are part of the map. With a class name, only that kind of object inside the radius goes. With it empty, everything natural or built inside the circle goes; players, loot, vehicles and player bases stay. Players need your mod for this too, so it becomes a client + server mod.</p>
+        ${rms}
+        <div class="row" style="margin-top:10px"><button data-act="add-rm">+ Add removal</button>${P.removals.length ? '<button class="danger small" data-act="clear-rm">Put everything back</button>' : ''}</div>
+      </div>`;
+  }
+  function mapSelectHtml() {
+    const w = P.world;
+    return `<label class="field" style="width:220px"><span>Map</span><select data-on="map" aria-label="Map">${C.MAPS.map((m) => `<option value="${m.id}" ${m.id === w.map ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+      ${w.map === 'custom' ? `${fld('Mission folder', 'world.mission', w.mission, { ph: 'dayzOffline.namalsk' })}${fld('Map size (metres)', 'world.size', w.size, { num: 1 })}` : ''}`;
+  }
+
+  R.world = () => {
+    const key = picKey(), pic = !!mapImages[key];
+    return head('Map editor', 'Change the map itself: place buildings and props, remove trees, rocks and buildings that are in the way, and drag safe zones and spawn points around. Everything is applied each time the server starts, so the map files stay untouched.') +
+    `<div class="card wide"><div class="row end">${mapSelectHtml()}<button class="small ghost" data-act="loot-files" style="margin-left:auto">${ui.lootFiles ? 'Hide' : 'Show'} your mod's files</button></div>
+      <div class="tools" role="toolbar" aria-label="Map tools">${MAP_TOOLS.map(([id, label]) => `<button class="small" data-act="map-tool" data-v="${id}" aria-pressed="${mapTool() === id}">${label}</button>`).join('')}</div>
+      <div id="mapOpts">${mapOptsHtml()}</div>
+      <div class="mapwrap">
+        <canvas id="mapCanvas" tabindex="0" aria-label="Map of ${esc(mapInfo().name)}. Scroll to zoom, drag to move, arrow keys to pan." style="cursor:${mapTool() === 'move' ? 'grab' : 'crosshair'}"></canvas>
+        <div class="maplegend"><span><i class="lg-obj"></i>Placed</span><span><i class="lg-rm"></i>Removed</span><span><i class="lg-zone"></i>Safe zone</span><span><i class="lg-pt"></i>Spawn point</span></div>
+        <div class="mapxy" id="mapXY">x –   z –</div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <input id="mapGo" placeholder="Go to x z" aria-label="Go to position" spellcheck="false" style="width:170px"><button class="small" data-act="map-go">Go</button>
+        <button class="small" data-act="map-fit">Whole map</button>
+        <span style="flex:1"></span>
+        <button class="small" data-act="map-pic">${pic ? 'Change map picture…' : 'Add a map picture…'}</button>${pic ? '<button class="small ghost" data-act="map-pic-del">Remove picture</button>' : ''}
+        <input type="file" id="mapPic" accept="image/*" data-on="mappic" hidden>
+      </div>
+      ${pic ? '' : `<p class="hint" style="margin-top:6px">A picture of the whole ${esc(mapInfo().name)} map (top-down, north up, edge to edge) makes placing easy. Any map screenshot works; it stays on this PC.</p>`}
+      <div id="mapSel" class="mapsel">${mapSelHtml()}</div>
+      <p class="hint" style="margin:10px 0 0">Safe zones (Gameplay page) and spawn points (Spawn loadout page) show on the map while they are turned on. Positions are in metres: x west to east, z south to north, the same as iZurvive, admin tools and DayZ Editor.</p>
     </div>
-    <div class="card"><h3>Import from DayZ Editor</h3>
-      <p class="hint">In DayZ Editor use <b>File → Export → init.c</b> (or the .json export) and paste the result here.</p>
+    <div id="mapTables">${mapTablesHtml()}</div>
+    <div class="card wide"><h3>Import from DayZ Editor</h3>
+      <p class="hint">Build in DayZ Editor, then <b>File → Export</b>. Paste an init.c or .json export for placed objects. For removed map objects, paste the .json export (its <code>DeletedObjects</code>) or lines like <code>Land_House_1W01 6560 6 2440</code>.</p>
       <textarea id="importText" class="mono" style="min-height:120px" placeholder='SpawnObject("Land_Mil_Tent_Big1_1", "6560 6 2440", "0 0 0");'></textarea>
-      <div class="row" style="margin-top:8px"><button data-act="import-obj">Import objects</button></div>
+      <div class="row" style="margin-top:8px"><button data-act="import-obj">Import placed objects</button><button data-act="import-rm">Import removed objects</button></div>
     </div>`;
+  };
+
+  // ------------------------------------------------------------ modded server
+  let wsFound = null; // Workshop mods found on this PC (desktop)
+  function notifyResult(res) {
+    if (res && !Array.isArray(res) && typeof res === 'object' && res.log) {
+      if (res.paths) paths = res.paths;
+      res = res.log;
+    }
+    (Array.isArray(res) ? res : [res]).forEach((t) => notify(String(t)));
+  }
+  // the lists and settings the desktop app needs to set up, start and join a modded server
+  function moddedLaunch(r) {
+    if (!P.modded.enabled) return null;
+    const port = Math.round(Number(P.modded.port)) || 2302;
+    const cpu = Math.max(0, Math.round(Number(P.modded.cpu)) || 0);
+    const idOf = (name) => (r.mods.workshop.find((w) => w.name === name) || {}).id || '';
+    const bat = r.files.find((f) => f.path === 'server/start_server.bat');
+    return {
+      setup: { mods: r.mods.workshop.map((w) => ({ name: w.name, id: w.id })), bat: bat ? bat.data : '', mission: String(P.world.mission || '').trim() },
+      server: { mods: r.mods.client, serverMods: r.mods.server, port, cpu },
+      game: { mods: r.mods.client.map((name) => ({ name, id: idOf(name) })), port },
+    };
+  }
+  function launchText(r) {
+    if (!r || !P.modded.enabled) return '';
+    const port = Math.round(Number(P.modded.port)) || 2302;
+    const cpu = Number(P.modded.cpu) > 0 ? ` -cpuCount=${Math.round(Number(P.modded.cpu))}` : '';
+    return `DayZServer_x64.exe -config=serverDZ.cfg -port=${port} -profiles=profiles${cpu} ${r.launch}`;
+  }
+  async function serverSetup() {
+    const r = gen();
+    if (r.errors.length) { go('build'); return toast('Fix the red items first'); }
+    if (!(await build())) return;
+    const md = moddedLaunch(r);
+    const steps = [['install.server', {}], ['server.installMods', md.setup]];
+    if (r.client && paths && paths.dayz.ok) steps.push(['install.game', {}]);
+    for (const [cmd, args] of steps) {
+      const res = await act(() => call(cmd, Object.assign({ mod: mod() }, args)));
+      if (!res) break;
+      notifyResult(res);
+    }
+    renderEditor();
+  }
+
+  R.modded = () => {
+    const md = P.modded, r = gen();
+    const h = head('Modded server', 'Run a DayZ server with Workshop mods (Community Framework, admin tools, traders, vehicles, maps…) together with your own mod. Pick the map and the mods; ' +
+      (DESKTOP ? 'DayZ Mod Maker puts them in your server folder with their keys and writes a start_server.bat.' : 'your build gets a start_server.bat and step-by-step instructions.'));
+    const on = `<div class="card"><div class="row" style="justify-content:space-between;align-items:flex-start">${chk('modded.enabled', md.enabled, 'Make a modded server', 'Adds <code>server/start_server.bat</code> to your build' + (DESKTOP ? ' and loads these mods in Quick test.' : '.'), true)}
+      <button class="small ghost" data-act="loot-files">${ui.lootFiles ? 'Hide' : 'Show'} your mod's files</button></div></div>`;
+    if (!md.enabled) {
+      return h + on + `<div class="card"><h3>How it works</h3><ol class="hint" style="margin:0;padding-left:20px">
+        <li>Turn it on, pick the map and add the mods: paste a Workshop link${DESKTOP ? ', or pick from the mods you\'ve downloaded in Steam' : ''}.</li>
+        <li>Put them in load order: frameworks such as CF first, the mods that need them after. Your own mod loads last.</li>
+        <li>${DESKTOP ? 'Click <b>Set up my server</b>: each mod is linked into your server folder (so Workshop updates reach the server), keys are copied, the map is set and start_server.bat is written.' : 'Build: the zip has start_server.bat and the steps to copy the mods and keys into your server.'}</li>
+        <li>Start it and play on it${DESKTOP ? ' from here' : ''}. Players subscribe to the mods marked "Players need it".</li></ol></div>`;
+    }
+    const n = md.mods.length;
+    const rows = md.mods.map((m, i) => `<tr class="${m.on === false ? 'off' : ''}">
+        <td class="num">${i + 1}</td>
+        <td><input data-k="modded.mods.${i}.name" value="${esc(m.name)}" placeholder="@ModName" spellcheck="false" aria-label="Folder name"></td>
+        <td><input data-k="modded.mods.${i}.id" data-ws="1" value="${esc(m.id)}" placeholder="ID or Workshop link" spellcheck="false" aria-label="Workshop ID"></td>
+        <td class="c"><input type="checkbox" data-k="modded.mods.${i}.client" data-t="bool" data-rr="1" ${m.client ? 'checked' : ''} aria-label="Players need it"></td>
+        <td class="c"><input type="checkbox" data-k="modded.mods.${i}.on" data-t="bool" data-rr="1" ${m.on !== false ? 'checked' : ''} aria-label="Load it"></td>
+        <td class="rb">
+          <button class="small ghost" data-act="mod-up" data-v="${i}" ${i ? '' : 'disabled'} aria-label="Load earlier" title="Load earlier">↑</button><button class="small ghost" data-act="mod-down" data-v="${i}" ${i < n - 1 ? '' : 'disabled'} aria-label="Load later" title="Load later">↓</button>
+          <button class="small ghost" data-act="mod-link" data-v="${esc(String(m.id).trim())}" ${/^\d+$/.test(String(m.id).trim()) ? '' : 'disabled'} title="Open its Workshop page" aria-label="Open its Workshop page">↗</button><button class="small danger" data-act="mod-del" data-v="${i}" aria-label="Remove">✕</button></td></tr>`).join('');
+    const own = `<tr class="own"><td class="num">${n + 1}</td><td><b>@${esc(r.mod)}</b> <small class="hint">your mod</small></td><td><small class="hint">built by DayZ Mod Maker</small></td>
+        <td class="c">${r.client ? '✓' : '<small class="hint">no</small>'}</td><td class="c">✓</td><td></td></tr>`;
+    const ws = DESKTOP ? `<div class="card wide"><h3>Workshop mods on this PC</h3>
+        <p class="hint">Mods you've subscribed to in Steam. Subscribe on the Steam Workshop first, let Steam download them, then add them here.</p>
+        <div class="row"><button data-act="ws-find">${wsFound ? 'Look again' : 'Find my Workshop mods'}</button></div>
+        ${wsFound ? (wsFound.length ? `<div class="scroll" style="margin-top:10px"><table><thead><tr><th>Mod</th><th>Folder</th><th>Workshop ID</th><th>Keys</th><th></th></tr></thead><tbody>
+          ${wsFound.map((w) => {
+            const added = md.mods.some((m) => String(m.id).trim() === w.id);
+            return `<tr><td><b>${esc(w.name)}</b></td><td><code>${esc(w.folder)}</code></td><td>${esc(w.id)}</td><td>${w.keys.length ? w.keys.length : '<span class="bad">none</span>'}</td>
+              <td class="rb">${added ? '<span class="okt">Added</span>' : `<button class="small" data-act="ws-add" data-v="${esc(w.id)}">Add</button>`}</td></tr>`;
+          }).join('')}</tbody></table></div>` : '<p class="hint" style="margin-top:10px">No Workshop mods downloaded yet. Subscribe to some in Steam, wait for the download, then look again.</p>') : ''}
+      </div>` : '';
+    const pth = paths || { server: {}, dayz: {} };
+    const port = Math.round(Number(md.port)) || 2302;
+    const status = `<span class="status ${serverRunning ? 'on' : ''}" id="srvStatus">${serverRunning ? '● Server running' : '○ Server stopped'}</span>`;
+    const server = DESKTOP ? `<div class="card"><h3>Your server</h3>
+        ${pth.server.ok ? '' : '<div class="msg w">Set your DayZ Server folder on the <b>Test in DayZ</b> page first.</div>'}
+        <ol class="steps">
+          <li><div><b>Set up my server</b><br><small class="hint">Builds your mod, then puts it and every mod above into your server folder (Workshop mods are linked, so updates reach the server), copies their keys, sets the map and writes start_server.bat. Run it again after you change the list.</small></div><button class="primary" data-act="srv-setup" ${pth.server.ok && !r.errors.length ? '' : 'disabled'}>Set up my server</button></li>
+          <li><div><b>Start it</b><br><small class="hint">Starts it with the mods above, like start_server.bat does. Its window shows when it's ready.</small></div><div class="row"><button data-act="stop-server" ${pth.server.ok ? '' : 'disabled'}>Stop</button><button data-act="srv-start" ${pth.server.ok ? '' : 'disabled'}>Start modded server</button></div></li>
+          <li><div><b>Play on it</b><br><small class="hint">Starts DayZ with the mods players need (straight from your Workshop downloads) and joins on port ${port}.</small></div><button class="primary" data-act="srv-play" ${pth.dayz.ok ? '' : 'disabled'}>Play</button></li>
+        </ol>
+        <div class="row" style="margin-bottom:8px">${status}</div>
+        <div id="actionLog">${actionLogHtml()}</div>
+        <p class="hint" style="margin-top:10px">Friends joining over the internet: forward UDP ports ${port}–${port + 3} and 27016 on your router to this PC and allow DayZServer_x64.exe through Windows Firewall. If your server checks signatures (<code>verifySignatures = 2</code>), sign your mod on <b>Build &amp; export</b> first; Workshop mods are already signed.</p>
+      </div>` : `<div class="card"><h3>Set it up</h3><p class="hint">Build, then follow <b>MODDED SERVER</b> in README.txt: copy each mod into your server folder with the folder names above, copy their .bikey files into <code>keys</code>, add your @${esc(r.mod)} and start_server.bat, then double-click start_server.bat. The desktop app does all of this for you.</p></div>`;
+    return h + on +
+      `<div class="card"><h3>Map</h3><div class="row end">${mapSelectHtml()}</div>
+        <p class="hint" style="margin-top:8px">Sets <code>template = "${esc(P.world.mission || '…')}";</code> in serverDZ.cfg. A modded map (Namalsk, Deer Isle…) also needs its mod in the list below and its mission folder in the server's mpmissions: pick <b>Another map</b> and type that folder's name.</p></div>
+      <div class="card wide"><h3>Mods, in load order</h3>
+        <div class="scroll"><table class="mods"><thead><tr><th></th><th>Folder</th><th>Workshop ID</th><th class="c">Players need it</th><th class="c">Load</th><th></th></tr></thead><tbody>${rows}${own}</tbody></table></div>
+        <div class="row" style="margin-top:10px"><button data-act="mod-add">+ Add mod</button><small class="hint">Paste a Workshop link into the ID box and it becomes the ID. Untick "Players need it" for server-only mods.</small></div>
+      </div>
+      ${ws}
+      <div class="card"><h3>Start-up</h3><div class="grid two">
+        ${fld('Port', 'modded.port', md.port, { num: 1, hint: 'Default 2302. Two servers on one PC need ports at least 100 apart.' })}
+        ${fld('CPU cores', 'modded.cpu', md.cpu, { num: 1, ph: 'all', hint: 'Leave empty to use them all.' })}
+      </div>
+        ${chk('modded.autoRestart', md.autoRestart, 'Start it again if it stops or crashes', 'start_server.bat waits 15 seconds, then starts it again.')}
+        ${chk('modded.scheduled', md.scheduled, 'Restart it on a schedule', 'Matches the restart warnings on the Gameplay page.', true)}
+        ${md.scheduled ? `<div class="grid two">${fld('Restart every (hours)', 'features.restart.hours', P.features.restart.hours, { num: 1 })}</div>` : ''}
+        <p class="hint" style="margin:12px 0 4px">Start command</p><pre class="log" id="modLaunch" style="white-space:pre-wrap">${esc(launchText(r))}</pre>
+        <div class="row"><button class="small" data-act="show-file" data-v="server/start_server.bat">Show start_server.bat</button></div>
+      </div>
+      ${server}`;
+  };
 
   R.scripts = () => {
     const box = (key, title, desc) => `<div class="card"><h3>${title}</h3><p class="hint">${desc}</p>
@@ -796,6 +1105,7 @@
       </div>
       <div class="card"><h3>Quick test</h3>
         <p class="hint">One click: builds, installs on your server${r.client ? ' and in your game' : ''}, sets the server up for local testing, restarts the server, then starts DayZ and joins once the server has had time to load.</p>
+        ${P.modded.enabled ? `<div class="msg ok">Modded server is on: Quick test also sets up and loads ${r.mods.workshop.length} other mod${r.mods.workshop.length === 1 ? '' : 's'} on port ${esc(P.modded.port || 2302)}. <button class="small" data-act="go" data-v="modded">Change</button></div>` : ''}
         <div id="quickBox">${quickHtml()}</div>
       </div>
       <div class="card"><h3>Step by step</h3>
@@ -830,10 +1140,12 @@
   }
   function renderEditor() {
     const y = window.scrollY;
-    document.body.classList.toggle('wide', ui.sec === 'loot' && !ui.lootFiles); // the loot table gets the file preview's space
+    // the loot table, the map and the mods list get the file preview's space
+    document.body.classList.toggle('wide', (ui.sec === 'loot' || ui.sec === 'world' || ui.sec === 'modded') && !ui.lootFiles);
     editor.innerHTML = R[ui.sec]();
     window.scrollTo(0, y);
     bindDrop();
+    mountMap();
     if (ui.sec === 'mod' && DESKTOP) renderRecent();
     // first visit to the Loot editor on the desktop: read the server's types.xml
     if (ui.sec === 'loot' && DESKTOP && !lootDb && !lootTried && paths && paths.server.ok && paths.mission) { lootTried = true; A['loot-server'](); }
@@ -865,6 +1177,8 @@
       renderNav();
       renderPreview();
       updateAssetList();
+      const ml = $('#modLaunch');
+      if (ml) ml.textContent = launchText(last);
       save();
     };
     if (now) run(); else genTimer = setTimeout(run, 120);
@@ -897,7 +1211,7 @@
   const mod = () => G.modId(P);
   async function runStep(cmd, args, render) {
     const res = await act(() => call(cmd, Object.assign({ mod: mod() }, args)));
-    if (res) (Array.isArray(res) ? res : [res]).forEach((t) => notify(String(t)));
+    if (res) notifyResult(res);
     if (render !== false) renderEditor();
     return res;
   }
@@ -918,14 +1232,78 @@
     'sel-rec': (v) => { ui.rec = +v; renderEditor(); },
     'del-rec': () => { P.recipes.splice(ui.rec, 1); ui.rec = Math.max(0, ui.rec - 1); renderEditor(); },
     preset: (v) => { P.loadout.items = C.LOADOUT_PRESETS[v].slice(); P.loadout.hands = C.LOADOUT_HANDS[v] || ''; renderEditor(); },
-    'add-obj': () => { P.objects.push({ type: '', pos: '0 0 0', ori: '0 0 0' }); renderEditor(); },
+    'add-obj': () => { P.objects.push({ type: '', pos: '', ori: '0 0 0' }); renderEditor(); },
     'del-obj': (v) => { P.objects.splice(+v, 1); renderEditor(); },
     'clear-obj': async () => { if (await ask('Remove all world objects?')) { P.objects = []; renderEditor(); touch(); changed(); } },
     'import-obj': () => {
       const got = G.parseEditorExport($('#importText').value);
       if (!got.length) return toast('No objects found in that text');
-      P.objects.push(...got); renderEditor(); toast(`Imported ${got.length} objects`);
+      P.objects.push(...got); mapChanged(); if (mapCtl) mapCtl.draw(); toast(`Imported ${got.length} objects`);
     },
+    'import-rm': () => {
+      const got = G.parseRemovals($('#importText').value);
+      if (!got.length) return toast('No removed objects found in that text');
+      P.removals.push(...got); mapChanged(); if (mapCtl) mapCtl.draw(); toast(`Imported ${got.length} removals`);
+    },
+    'add-rm': () => { P.removals.push({ type: '', pos: '', radius: 30 }); renderEditor(); },
+    'del-rm': (v) => { P.removals.splice(+v, 1); renderEditor(); },
+    'clear-rm': async () => { if (await ask('Put back everything you removed from the map?')) { P.removals = []; ui.mapSel = null; renderEditor(); touch(); changed(); } },
+    // map editor
+    'map-tool': (v) => {
+      ui.mapTool = v;
+      editor.querySelectorAll('[data-act=map-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === v));
+      $('#mapOpts').innerHTML = mapOptsHtml();
+      const c = $('#mapCanvas');
+      if (c) c.style.cursor = v === 'move' ? 'grab' : 'crosshair';
+      const first = $('#mapOpts input');
+      if (first && !first.value) first.focus({ preventScroll: true });
+    },
+    'map-fit': () => { if (mapCtl) mapCtl.fit(); },
+    'map-go': () => mapGo(),
+    'map-show': (v) => {
+      const [kind, i] = v.split(':');
+      const m = mapMarkers().find((x) => x.kind === kind && x.i === +i);
+      if (!m || !mapCtl) return toast('That one has no position yet');
+      mapSelect(m);
+      mapCtl.zoomTo(m.x, m.z, Math.max(ui.mapView.scale || 0, 0.6));
+      mapCtl.select(m);
+      $('#mapCanvas').scrollIntoView({ block: 'center', behavior: 'smooth' });
+    },
+    'map-del': () => { if (ui.mapSel) mapDelete(ui.mapSel); },
+    'map-pic': () => $('#mapPic').click(),
+    'map-pic-del': async () => {
+      const key = picKey();
+      await DZMap.savePicture(key, null).catch(() => {});
+      mapImages[key] = false;
+      renderEditor();
+    },
+    // modded server
+    'mod-add': () => { P.modded.mods.push({ name: '', id: '', client: true, on: true }); renderEditor(); const ins = editor.querySelectorAll('[data-k$=".name"]'); if (ins.length) ins[ins.length - 1].focus(); },
+    'mod-del': (v) => { P.modded.mods.splice(+v, 1); renderEditor(); },
+    'mod-up': (v) => { const l = P.modded.mods, n = +v; if (n > 0) { [l[n - 1], l[n]] = [l[n], l[n - 1]]; renderEditor(); } },
+    'mod-down': (v) => { const l = P.modded.mods, n = +v; if (n < l.length - 1) { [l[n + 1], l[n]] = [l[n], l[n + 1]]; renderEditor(); } },
+    'mod-link': (v) => {
+      const url = 'https://steamcommunity.com/sharedfiles/filedetails/?id=' + v;
+      if (DESKTOP) act(() => call('shell.url', { url })); else window.open(url, '_blank', 'noopener');
+    },
+    'ws-find': async () => {
+      const list = await act(() => call('workshop.list'));
+      if (!list) return;
+      wsFound = list;
+      renderEditor();
+      toast(list.length ? `Found ${list.length} Workshop mod${list.length > 1 ? 's' : ''}` : 'No Workshop mods downloaded yet');
+    },
+    'ws-add': (v) => {
+      const w = (wsFound || []).find((x) => x.id === v);
+      if (!w || P.modded.mods.some((m) => String(m.id).trim() === w.id)) return;
+      P.modded.mods.push({ name: w.folder, id: w.id, client: true, on: true });
+      P.modded.enabled = true;
+      renderEditor();
+    },
+    'show-file': (v) => { ui.file = v; if (document.body.classList.contains('wide')) { ui.lootFiles = true; renderEditor(); } renderPreview(); toast('Showing ' + v.split('/').pop() + ' on the right'); },
+    'srv-setup': () => serverSetup(),
+    'srv-start': async () => { const md = moddedLaunch(gen()); if (!md) return; await runStep('launch.server', md.server); pollServer(); },
+    'srv-play': () => { const md = moddedLaunch(gen()); if (md) runStep('launch.game', md.game); },
     snip: (key) => {
       const [, code] = C.SNIPPETS[key][+$('#snip-' + key).value];
       P.scripts[key] = (P.scripts[key].trim() ? P.scripts[key].replace(/\s*$/, '\n\n') : '') + code;
@@ -1054,8 +1432,8 @@
     'install-server': () => runStep('install.server'),
     'install-game': () => runStep('install.game'),
     prepare: async () => { if (await ask('Change serverDZ.cfg for local testing (verifySignatures = 0, BattlEye = 0)? A backup is made first.')) runStep('test.prepare'); },
-    'launch-server': async () => { await runStep('launch.server', { client: !!(last && last.client) }); pollServer(); },
-    'stop-server': async () => { await runStep('server.stop', {}, false); await pollServer(); if (ui.sec === 'test') renderEditor(); },
+    'launch-server': async () => { const md = moddedLaunch(gen()); await runStep('launch.server', md ? md.server : { client: !!(last && last.client) }); pollServer(); },
+    'stop-server': async () => { await runStep('server.stop', {}, false); await pollServer(); if (ui.sec === 'test' || ui.sec === 'modded') renderEditor(); },
     'restore-server': async () => {
       if (await ask('Put back the newest backups of serverDZ.cfg and cfgeconomycore.xml?')) runStep('server.restoreBackups');
     },
@@ -1067,7 +1445,7 @@
       const r = await act(() => call('app.associate'));
       if (r) { associated = r.associated; renderEditor(); toast('.dzmod files now open in DayZ Mod Maker'); }
     },
-    'launch-game': () => runStep('launch.game', { client: !!(last && last.client) }),
+    'launch-game': () => { const md = moddedLaunch(gen()); runStep('launch.game', md ? md.game : { client: !!(last && last.client) }); },
     logs: () => readLogs(true),
     convert: async () => {
       const list = await act(() => call('tools.convert'));
@@ -1087,7 +1465,9 @@
   const VIEW_ONLY = new Set(['go', 'sel-item', 'sel-ov', 'sel-rec', 'build', 'save', 'open-recent', 'forget', 'choose-output', 'open-build',
     'open-file', 'sign', 'export-zip', 'choose-path', 'detect', 'install-server', 'install-game', 'prepare', 'launch-server', 'launch-game',
     'logs', 'convert', 'del-item', 'clear-obj', 'loot-server', 'loot-pick', 'loot-files', 'loot-page', 'loot-mul', 'loot-life', 'loot-off', 'loot-reset-all',
-    'cfg-load', 'cfg-save', 'cfg-clear', 'stop-server', 'restore-server', 'quick', 'quick-join', 'quick-cancel', 'publish', 'associate']);
+    'cfg-load', 'cfg-save', 'cfg-clear', 'stop-server', 'restore-server', 'quick', 'quick-join', 'quick-cancel', 'publish', 'associate',
+    'clear-rm', 'map-tool', 'map-fit', 'map-go', 'map-show', 'map-del', 'map-pic', 'map-pic-del', 'mod-link', 'ws-find', 'show-file',
+    'srv-setup', 'srv-start', 'srv-play']);
 
   editor.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
@@ -1117,7 +1497,10 @@
       return refreshLoot();
     }
     if (on === 'livelogs') { liveLogs = el.checked; if (liveLogs) readLogs(false); return; }
+    if (on === 'mapopt') { ui[el.dataset.f] = el.value; return; }
     if (on) return;
+    // a pasted Workshop link becomes its ID
+    if (el.dataset.ws) { const m = /[?&]id=(\d+)/.exec(el.value); if (m) el.value = m[1]; }
     const k = el.dataset.k;
     if (!k) return;
     let v;
@@ -1128,6 +1511,7 @@
       v = el.checked ? [...new Set([...arr, el.dataset.v])] : arr.filter((x) => x !== el.dataset.v);
     } else v = el.value;
     setPath(P, k, v);
+    if (ui.sec === 'world' && el.type !== 'checkbox') { syncInputs(k, v, el); if (mapCtl) mapCtl.draw(); }
     if (el.dataset.rr) renderEditor();
     else if (el.dataset.rl) renderList();
     touch();
@@ -1155,6 +1539,25 @@
       touch(); changed();
     } else if (el.dataset.on === 'mission') {
       act(() => call('paths.setMission', { mission: el.value })).then((r) => { if (r) paths = r; });
+    } else if (el.dataset.on === 'map') {
+      const m = C.MAPS.find((x) => x.id === el.value);
+      if (!m) return;
+      P.world.map = m.id;
+      if (m.id !== 'custom') { P.world.mission = m.mission; P.world.size = m.size; }
+      ui.mapSel = null;
+      renderEditor(); touch(); changed();
+    } else if (el.dataset.on === 'mappic') {
+      const f = el.files[0];
+      el.value = '';
+      if (!f) return;
+      const key = picKey();
+      DZMap.toImage(f).then((img) => {
+        if (!img) return toast('That picture could not be opened');
+        mapImages[key] = img;
+        DZMap.savePicture(key, f).catch(() => toast('The picture is shown but could not be kept for next time'));
+        renderEditor();
+        toast('Map picture added');
+      });
     }
   });
   function filterBases(input) {
@@ -1181,6 +1584,7 @@
       return;
     }
     if (e.key === 'Enter' && e.target.id === 'loAdd') { e.preventDefault(); A['lo-add'](); touch(); changed(); return; }
+    if (e.key === 'Enter' && e.target.id === 'mapGo') { e.preventDefault(); mapGo(); return; }
     if (e.key === 'Tab' && e.target.dataset.tab && !e.shiftKey) {
       e.preventDefault();
       const t = e.target, s = t.selectionStart;
@@ -1255,7 +1659,7 @@
       notify(`Built @${r.mod} (${res.files} files) in ${res.dir}`);
       toast('Mod built');
       if (quick) return true;
-      if (ui.sec !== 'test') go('build'); else renderEditor();
+      if (ui.sec !== 'test' && ui.sec !== 'modded') go('build'); else renderEditor();
       return true;
     } finally { building = false; }
   }
@@ -1268,20 +1672,22 @@
   const QUICK_WAIT = 60;     // seconds the server gets to load before DayZ starts
   async function quickTest() {
     if (quick) return;
-    const client = !!(last && last.client);
+    const r0 = gen();
+    const client = !!r0.client;
+    const md = moddedLaunch(r0);
     quick = { step: 'Building…' };
     renderQuick();
     try {
       if (!(await build())) throw new Error('The build didn\'t finish, so the quick test stopped.');
       const steps = [['Installing on your server…', 'install.server'], ...(client ? [['Copying to your DayZ folder…', 'install.game']] : []),
+        ...(md ? [['Setting up the modded server…', 'server.installMods', md.setup]] : []),
         ['Setting the server up for local testing…', 'test.prepare']];
       if ((await call('server.status')).running) steps.push(['Stopping the old server…', 'server.stop']);
-      steps.push(['Starting the server…', 'launch.server', { client }]);
+      steps.push(['Starting the server…', 'launch.server', md ? md.server : { client }]);
       for (const [label, cmd, args] of steps) {
         quick.step = label;
         renderQuick();
-        const res = await call(cmd, Object.assign({ mod: mod() }, args || {}));
-        (Array.isArray(res) ? res : [res]).forEach((t) => notify(String(t)));
+        notifyResult(await call(cmd, Object.assign({ mod: mod() }, args || {})));
       }
       serverRunning = true;
       quick = { left: QUICK_WAIT };
@@ -1302,7 +1708,8 @@
     clearInterval(quick.timer);
     quick = null;
     renderQuick();
-    await runStep('launch.game', { client: !!(last && last.client) }, false);
+    const md = moddedLaunch(gen());
+    await runStep('launch.game', md ? md.game : { client: !!(last && last.client) }, false);
     if (ui.sec === 'test') renderEditor();
   }
   async function pollServer() {
@@ -1384,10 +1791,10 @@
     tpl.value = '';
     if (!n) return;
     if (!(await confirmDiscard())) return;
-    P = C.TEMPLATES[n]();
+    P = migrate(C.TEMPLATES[n]()); // templates set only what they need; fill in the rest
     assets.clear();
     built = null;
-    Object.assign(ui, { item: 0, ov: 0, rec: 0, sec: 'mod' });
+    Object.assign(ui, { item: 0, ov: 0, rec: 0, sec: 'mod', mapSel: null });
     setDoc(null, false);
     resetHistory();
     renderAll();

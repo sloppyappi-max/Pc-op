@@ -2,7 +2,9 @@
 
 A Windows program for making DayZ (PC) mods without setting up a modding toolchain. Fill in what you
 want, click **Build mod**, and you get a ready-to-use `@YourMod` folder with a packed `.pbo`.
-Then test it in DayZ on your own PC from inside the program.
+Then test it in DayZ on your own PC from inside the program, edit the map, or set up a modded server.
+
+![Every page of DayZ Mod Maker](docs/overview.png)
 
 ## Get it
 
@@ -27,7 +29,8 @@ DayZ Mod Maker finds them and DayZ itself through Steam automatically.
 | **Spawn loadout** | What fresh spawns get, including items inside items and a weapon with attachments in hands, custom **spawn points**, and starting fed and hydrated. |
 | **Gameplay** | **Safe zones** (no damage, enter/leave messages, clear infected and animals), kill feed with the weapon, join/leave messages, indestructible base walls and tents, restart warnings, unlimited stamina, no hunger/thirst, always the same time of day, locked weather, welcome message, rotating server messages. |
 | **Server settings** | `serverDZ.cfg` settings: server name, passwords, slots, first person only, crosshair, day and night speed, voice chat, respawn time. **Load from** and **Save to** your local server. |
-| **World objects** | Place buildings and props. Paste exports from DayZ Editor (init.c or JSON). |
+| **Map editor** | A zoomable map of Chernarus, Livonia, Sakhal or any other map. **Place** buildings and props, **remove** map objects by class name, **clear an area** of trees, bushes, rocks and buildings, and add or drag **safe zones** and **spawn points**. Add a picture of the map once to see the terrain under the grid. Import placed and deleted objects from DayZ Editor (init.c or .json). Changes are applied every time the server starts; the map's own files are never touched. |
+| **Modded server** | Run a server with Workshop mods plus yours. Pick the map, add mods by Workshop link or from **the mods you've downloaded in Steam**, set the load order and which ones players need. **Set up my server** builds your mod and links each Workshop mod into the server folder (so Workshop updates reach the server), copies their keys, sets the map in `serverDZ.cfg` and writes a `start_server.bat` (port, CPU cores, restart after a crash or every few hours). Then **Start** it and **Play** on it from here. |
 | **Custom code** | Your own Enforce Script for `3_Game`, `4_World` and `5_Mission`, with example snippets. This is how you make anything the other pages don't cover. |
 | **Files & textures** | Add `.paa`, `.rvmat`, `.p3d`, `.ogg` or any file. **Convert PNG/TGA/JPG to .paa** with one click (needs DayZ Tools). |
 | **Build & export** | Checks for mistakes (including misspelled class names once a `types.xml` is loaded), builds the mod into a folder, signs it for public servers, exports a `.zip`, or opens the DayZ Tools **Publisher** for the Steam Workshop. |
@@ -35,7 +38,7 @@ DayZ Mod Maker finds them and DayZ itself through Steam automatically.
 
 Templates (**New from template…**) give a working starting point: clothing pack, PvP server essentials,
 survival food & crafting, loot & stack rebalance, safe zone hub server, hardcore survival server,
-medical & food effects pack, and map edits.
+medical & food effects pack, map edits, and a modded server starter.
 
 ## Projects and files
 
@@ -58,6 +61,7 @@ YourMod\
   server\types.xml              loot settings
   server\cfgspawnabletypes.xml  what items spawn with
   server\cfgeconomycore_snippet.xml, serverDZ_settings.cfg   for installing by hand
+  server\start_server.bat       modded server: starts it with every mod in load order
   README.txt                    install, test, sign and publish steps
   YourMod.dzmod                 copy of the project
 ```
@@ -77,6 +81,10 @@ Only when you click the button for it:
 - **Set up for local testing** (also part of Quick test): sets `verifySignatures = 0` and `BattlEye = 0` in
   `serverDZ.cfg` (a dated backup is made first). Undo this before letting other players join that server.
 - **Server settings → Save to my server**: writes the settings you filled in to `serverDZ.cfg` (backup first).
+- **Modded server → Set up my server**: links each Workshop mod into the DayZ Server folder as `@ModName` (a
+  directory junction to Steam's download folder; nothing is copied, and a real folder of the same name is left
+  alone), copies each mod's `.bikey` into the server's `keys` folder, writes `start_server.bat` (an older one that
+  differs is backed up), and sets `template` in `serverDZ.cfg` to the map you picked (backup first).
 - **Undo server changes**: puts the newest backups of `serverDZ.cfg` and `cfgeconomycore.xml` back.
 - **Stop server**: closes the DayZ Server started from your server folder.
 - **Open .dzmod files with DayZ Mod Maker**: adds the file type for your Windows user only
@@ -85,6 +93,15 @@ Only when you click the button for it:
 ## Things to know
 
 - **Textures** must be `.paa`, with sizes that are powers of two (512, 1024, 2048…).
+- **Map edits**: placed objects only need the server, but removing or clearing map objects runs on both the
+  server and each player's game (map objects are part of every PC's copy of the map), so a mod with removals
+  becomes client + server. Class names to remove come from DayZ Editor, which shows them when you select an
+  object. A cleared area keeps players, loot, vehicles and player-built bases.
+- **Map pictures** are not included with the program. Add any top-down picture of the whole map (north up,
+  edge to edge); it is kept on your PC per map.
+- **Modded server**: players subscribe to the Workshop mods marked "Players need it". If your server checks
+  signatures (`verifySignatures = 2`), sign your own mod first; Workshop mods come signed. To let friends join
+  over the internet, forward UDP ports 2302–2305 and 27016 (or your port and the three after it) to your PC.
 - **Loot editor** changes are written as a separate `types.xml` in your mod's own `_ce` folder, which overrides
   the server's entries for the same items. The server's own `db\types.xml` is never edited.
 - **Safe zones and restart warnings** are checked by the server on a timer (every 2 seconds and from server
@@ -99,9 +116,9 @@ Only when you click the button for it:
 
 | Folder | What it is |
 | --- | --- |
-| `ui/` | The editor (HTML/CSS/JS): mod generator, PBO and ZIP packer, all pages. Built into the .exe. Also opens in a browser on its own, with zip download instead of the PC features. |
+| `ui/` | The editor (HTML/CSS/JS): mod generator, PBO and ZIP packer, the map view (`js/map.js`), all pages. Built into the .exe. Also opens in a browser on its own, with zip download instead of the PC features. |
 | `Desktop/` | The Windows program (WPF + WebView2). `Bridge.cs` handles the editor's requests: dialogs, files, Steam folders, DayZ Tools, launching DayZ. |
-| `Core/` | File, Steam, server-config, signing and log logic, with no UI. |
+| `Core/` | File, Steam, Workshop, server-config, signing and log logic, with no UI. |
 | `Core.Tests/` | Tests for `Core` (`dotnet test DayZModMaker/Core.Tests`). |
 | `tests/smoke.js` | Builds every template and checks the PBOs (`node DayZModMaker/tests/smoke.js`). |
 

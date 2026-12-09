@@ -73,6 +73,23 @@ public static class ModFiles
         return log;
     }
 
+    /// <summary>Writes a file into the server folder (like start_server.bat). An existing, different file is backed up first.</summary>
+    public static string WriteServerFile(string serverDir, string name, string text)
+    {
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Contains('/') || name.Contains('\\') || name.StartsWith('.'))
+            throw new InvalidDataException("Bad file name.");
+        var file = Path.Combine(serverDir, name);
+        if (File.Exists(file))
+        {
+            if (File.ReadAllText(file) == text) return $"{name} is already up to date.";
+            var bak = ConfigPatcher.Backup(file);
+            File.WriteAllText(file, text);
+            return $"Updated {name} in the server folder (backup: {Path.GetFileName(bak)}).";
+        }
+        File.WriteAllText(file, text);
+        return $"Wrote {name} to the server folder.";
+    }
+
     public static void CopyDirectory(string from, string to)
     {
         Directory.CreateDirectory(to);

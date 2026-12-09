@@ -268,3 +268,87 @@ public class LauncherAndLogsTests
         Assert.Equal("p5", back.Recent[0]);
     }
 }
+
+public class WorkshopTests
+{
+    static string MakeMod(string lib, string id, string meta, params string[] keys)
+    {
+        var dir = System.IO.Path.Combine(lib, "steamapps", "workshop", "content", "221100", id);
+        Directory.CreateDirectory(System.IO.Path.Combine(dir, "Keys"));
+        Directory.CreateDirectory(System.IO.Path.Combine(dir, "addons"));
+        File.WriteAllText(System.IO.Path.Combine(dir, "meta.cpp"), meta);
+        File.WriteAllText(System.IO.Path.Combine(dir, "addons", "x.pbo"), "pbo");
+        foreach (var k in keys) File.WriteAllText(System.IO.Path.Combine(dir, "Keys", k), "key");
+        return dir;
+    }
+
+    [Fact]
+    public void FindsDownloadedModsByName()
+    {
+        using var t = new TempDir();
+        MakeMod(t.Sub("lib1"), "1559212036", "protocol = 1;\npublishedid = 1559212036;\nname = \"Community Framework\";\n", "CF.bikey");
+        MakeMod(t.Sub("lib2"), "1564026768", "name = \"Community Online Tools\";", "COT.bikey");
+        Directory.CreateDirectory(t.Sub("lib2", "steamapps", "workshop", "content", "221100", "not-a-mod"));
+        var mods = Workshop.Find(new[] { t.Sub("lib1"), t.Sub("lib2"), t.Sub("missing") });
+        Assert.Equal(new[] { "Community Framework", "Community Online Tools" }, mods.Select(m => m.Name));
+        Assert.Equal("@Community-Framework", mods[0].FolderName);
+        Assert.Equal(1, mods[1].Keys);
+        Assert.Equal("@Mod", Workshop.FolderName("!!!"));
+        Assert.False(Workshop.ValidFolderName("@Has space"));
+        Assert.False(Workshop.ValidFolderName("@..\\evil") && Workshop.ValidFolderName("..\\evil"));
+    }
+
+    [Fact]
+    public void InstallsModsOnTheServer()
+    {
+        using var t = new TempDir();
+        var lib = t.Sub("lib");
+        MakeMod(lib, "111", "name = \"CF\";", "CF.bikey");
+        var server = t.Sub("server");
+        Directory.CreateDirectory(System.IO.Path.Combine(server, "@Mine"));
+        Directory.CreateDirectory(System.IO.Path.Combine(server, "@Kept"));
+        MakeMod(lib, "222", "name = \"Kept\";");
+
+        var log = Workshop.InstallOnServer(new[] { lib }, server, new (string, string?)[] { ("@CF", "111"), ("@Mine", null), ("@Kept", "222"), ("@Gone", "333"), ("@Other", null) });
+        Assert.True(File.Exists(System.IO.Path.Combine(server, "@CF", "addons", "x.pbo")));
+        Assert.True(File.Exists(System.IO.Path.Combine(server, "keys", "CF.bikey")));
+        Assert.Contains(log, l => l.StartsWith("@CF: linked") || l.StartsWith("@CF: copied"));
+        Assert.Contains("@Mine: already in the server folder.", log);
+        Assert.Contains(log, l => l.StartsWith("@Kept: your own copy"));
+        Assert.False(File.Exists(System.IO.Path.Combine(server, "@Kept", "meta.cpp")));
+        Assert.Contains(log, l => l.StartsWith("@Gone: not downloaded yet"));
+        Assert.Contains(log, l => l.StartsWith("@Other: not found"));
+
+        // running again replaces the link instead of failing
+        var again = Workshop.InstallOnServer(new[] { lib }, server, new (string, string?)[] { ("@CF", "111") });
+        Assert.Contains(again, l => l.StartsWith("@CF: linked") || l.StartsWith("@CF: copied"));
+        Assert.Throws<InvalidDataException>(() => Workshop.InstallOnServer(new[] { lib }, server, new (string, string?)[] { ("..\\x", "111") }));
+    }
+
+    [Fact]
+    public void BuildsModdedCommandLines()
+    {
+        Assert.Equal("-config=serverDZ.cfg -port=2402 -profiles=profiles -cpuCount=4 -dologs -adminlog -netlog -freezecheck \"-mod=@CF;@Pack\" \"-servermod=@Tools\"",
+            Launcher.ServerArgs(new[] { "@CF", "@Pack" }, new[] { "@Tools" }, 2402, 4));
+        Assert.DoesNotContain("-servermod", Launcher.ServerArgs(new[] { "@CF" }, Array.Empty<string>()));
+        Assert.Equal("\"-mod=C:\\w\\111;@Pack\" -connect=127.0.0.1 -port=2302", Launcher.GameArgs(new[] { "C:\\w\\111", "@Pack" }));
+    }
+
+    [Fact]
+    public void SetsTheMapAndWritesServerFiles()
+    {
+        using var t = new TempDir();
+        Directory.CreateDirectory(t.Sub("mpmissions", "dayzOffline.enoch"));
+        File.WriteAllText(t.Sub("serverDZ.cfg"), "class Missions\n{\n    class DayZ\n    {\n        template=\"dayzOffline.chernarusplus\";\n    };\n};\n");
+        Assert.StartsWith("Set the map", Launcher.SetMission(t.Path, "dayzOffline.enoch"));
+        Assert.Contains("template = \"dayzOffline.enoch\";", File.ReadAllText(t.Sub("serverDZ.cfg")));
+        Assert.StartsWith("The map wasn't changed", Launcher.SetMission(t.Path, "dayzOffline.sakhal"));
+        Assert.Throws<InvalidDataException>(() => Launcher.SetMission(t.Path, "..\\x y"));
+
+        Assert.StartsWith("Wrote", ModFiles.WriteServerFile(t.Path, "start_server.bat", "a"));
+        Assert.EndsWith("up to date.", ModFiles.WriteServerFile(t.Path, "start_server.bat", "a"));
+        Assert.StartsWith("Updated", ModFiles.WriteServerFile(t.Path, "start_server.bat", "b"));
+        Assert.Single(Directory.GetFiles(t.Path, "start_server.bat.bak-*"));
+        Assert.Throws<InvalidDataException>(() => ModFiles.WriteServerFile(t.Path, "../x.bat", "c"));
+    }
+}
