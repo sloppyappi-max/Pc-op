@@ -77,6 +77,48 @@ public class ConfigPatcherTests
     }
 
     [Fact]
+    public void AddsMissingFilesToAnExistingBlock()
+    {
+        var (once, _) = ConfigPatcher.AddCeFolder(Core, "mymod_ce");
+        var (both, changed) = ConfigPatcher.EnsureCeFolder(once, "mymod_ce",
+            new[] { ("types.xml", "types"), ("cfgspawnabletypes.xml", "spawnabletypes") });
+        Assert.True(changed);
+        Assert.Contains("\t\t<file name=\"types.xml\" type=\"types\" />\r\n\t\t<file name=\"cfgspawnabletypes.xml\" type=\"spawnabletypes\" />\r\n\t</ce>", both);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(both, "<ce folder"));
+        Assert.False(ConfigPatcher.EnsureCeFolder(both, "mymod_ce", new[] { ("cfgspawnabletypes.xml", "spawnabletypes") }).Changed);
+    }
+
+    [Fact]
+    public void ReadsAndChecksCfgValues()
+    {
+        var cfg = "hostname = \"My server\";\nmaxPlayers = 60;\n";
+        var v = ConfigPatcher.ReadCfgValues(cfg, new[] { "hostname", "maxPlayers", "password" });
+        Assert.Equal("My server", v["hostname"]);
+        Assert.Equal("60", v["maxPlayers"]);
+        Assert.False(v.ContainsKey("password"));
+        Assert.True(ConfigPatcher.IsSafeCfgPair("serverTimeAcceleration", "4.5"));
+        Assert.True(ConfigPatcher.IsSafeCfgPair("hostname", "\"Hi there\""));
+        Assert.False(ConfigPatcher.IsSafeCfgPair("hostname", "\"a\"; BattlEye = 0"));
+        Assert.False(ConfigPatcher.IsSafeCfgPair("hostname", "bare words"));
+        Assert.False(ConfigPatcher.IsSafeCfgPair("bad key", "1"));
+    }
+
+    [Fact]
+    public void RestoresNewestBackup()
+    {
+        using var t = new TempDir();
+        var f = t.Sub("serverDZ.cfg");
+        File.WriteAllText(f, "now");
+        File.WriteAllText(f + ".bak-20240101-000000", "old");
+        File.WriteAllText(f + ".bak-20250101-000000", "newer");
+        Assert.Equal("serverDZ.cfg.bak-20250101-000000", ConfigPatcher.RestoreLatestBackup(f));
+        Assert.Equal("newer", File.ReadAllText(f));
+        Assert.Equal("serverDZ.cfg.bak-20240101-000000", ConfigPatcher.RestoreLatestBackup(f));
+        Assert.Equal("old", File.ReadAllText(f));
+        Assert.Null(ConfigPatcher.RestoreLatestBackup(f));
+    }
+
+    [Fact]
     public void RejectsBrokenEconomyFile() =>
         Assert.Throws<InvalidDataException>(() => ConfigPatcher.AddCeFolder("<economycore>", "x"));
 
@@ -136,6 +178,7 @@ public class ModFilesTests
         var build = ModFiles.WriteBuild(t.Sub("out"), "MyMod", new[]
         {
             ("@MyMod/addons/MyMod.pbo", B("pbo")), ("@MyMod/keys/MyMod.bikey", B("key")), ("server/types.xml", B("<types/>")),
+            ("server/cfgspawnabletypes.xml", B("<spawnabletypes/>")), ("server/cfgeconomycore_snippet.xml", B("<ce/>")),
         });
         var server = t.Sub("server");
         var mission = System.IO.Path.Combine(server, "mpmissions", "dayzOffline.chernarusplus");
@@ -146,13 +189,23 @@ public class ModFilesTests
         Assert.True(File.Exists(System.IO.Path.Combine(server, "@MyMod", "addons", "MyMod.pbo")));
         Assert.True(File.Exists(System.IO.Path.Combine(server, "keys", "MyMod.bikey")));
         Assert.True(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "types.xml")));
-        Assert.Contains("mymod_ce", File.ReadAllText(System.IO.Path.Combine(mission, "cfgeconomycore.xml")));
+        Assert.True(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "cfgspawnabletypes.xml")));
+        Assert.False(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "cfgeconomycore_snippet.xml")));
+        var core = File.ReadAllText(System.IO.Path.Combine(mission, "cfgeconomycore.xml"));
+        Assert.Contains("<file name=\"types.xml\" type=\"types\" />", core);
+        Assert.Contains("<file name=\"cfgspawnabletypes.xml\" type=\"spawnabletypes\" />", core);
         Assert.Single(Directory.GetFiles(mission, "cfgeconomycore.xml.bak-*"));
         Assert.Contains(log, l => l.Contains("Registered"));
 
         // installing again doesn't add a second entry or backup
         ModFiles.InstallToServer(build, "MyMod", server, "dayzOffline.chernarusplus");
         Assert.Single(Directory.GetFiles(mission, "cfgeconomycore.xml.bak-*"));
+
+        // undo puts the original back
+        var undo = ModFiles.RestoreServerBackups(server, "dayzOffline.chernarusplus");
+        Assert.Equal("<economycore>\n</economycore>\n", File.ReadAllText(System.IO.Path.Combine(mission, "cfgeconomycore.xml")));
+        Assert.Contains(undo, l => l.StartsWith("No backup of serverDZ.cfg"));
+        Assert.Contains(undo, l => l.StartsWith("Restored cfgeconomycore.xml"));
     }
 }
 

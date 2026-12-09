@@ -21,11 +21,14 @@
       <span class="sr">Start from a template</span>
       <select id="template"><option value="">New from template…</option></select>
     </label>
+    <button id="undoBtn" class="ghost" title="Undo (Ctrl+Z)" disabled>Undo</button>
+    <button id="redoBtn" class="ghost" title="Redo (Ctrl+Y)" disabled>Redo</button>
     <button id="openBtn" class="ghost">Open project</button>
     <button id="saveBtn" class="ghost">Save project</button>
     <button id="buildBtn" class="primary">Build mod (.zip)</button>
   </div>
-  <input type="file" id="openFile" accept=".json,.dzmod.json" hidden>
+  <input type="file" id="openFile" accept=".dzmod,.json" hidden>
+  <input type="file" id="typesFile" accept=".xml" hidden>
 </header>
 
 <div class="shell">
@@ -42,6 +45,7 @@
 </div>
 
 <datalist id="assetList"></datalist>
+<datalist id="classList"></datalist>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script src="js/pack.js"></script>

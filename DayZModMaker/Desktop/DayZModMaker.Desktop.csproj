@@ -10,7 +10,7 @@
     <AssemblyName>DayZModMaker</AssemblyName>
     <RootNamespace>DayZModMaker.Desktop</RootNamespace>
     <Product>DayZ Mod Maker</Product>
-    <Version>1.0.0</Version>
+    <Version>2.0.0</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <!-- Allows compiling on Linux/macOS build machines; the app itself runs on Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>

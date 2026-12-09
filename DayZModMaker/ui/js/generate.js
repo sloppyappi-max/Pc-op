@@ -38,6 +38,25 @@
     return { cls: trim(head), children: rest ? rest.split(',').map(trim).filter(Boolean) : [] };
   }
 
+  // "x z" or "x y z" -> { x, z }
+  function xz(s) {
+    const n = String(s || '').trim().split(/[\s,]+/).map(Number).filter((v) => Number.isFinite(v));
+    if (n.length === 2) return { x: n[0], z: n[1] };
+    if (n.length >= 3) return { x: n[0], z: n[2] };
+    return null;
+  }
+  function spawnPoints(list) { return lines(list).map(xz).filter(Boolean); }
+  function activeZones(p) {
+    const z = p.features && p.features.zones;
+    if (!z || !z.enabled) return [];
+    return (z.list || []).map((x, i) => {
+      const c = xz(x.pos);
+      const r = num(x.radius);
+      return c && r > 0 ? { name: trim(x.name) || 'Safe zone ' + (i + 1), x: c.x, z: c.z, radius: r } : null;
+    }).filter(Boolean);
+  }
+  function hasEffects(e) { return !!e && (num(e.health) || num(e.blood) || num(e.shock) || e.cure || e.bleeding); }
+
   // ---------------------------------------------------------------- scripts
   function buildScripts(p, mod) {
     const f = p.features;
@@ -93,7 +112,19 @@ modded class StaminaHandler
 			if (killerPlayer && killerPlayer != this && killerPlayer.GetIdentity())
 			{
 				int dist = vector.Distance(killerPlayer.GetPosition(), GetPosition());
-				msg = killerPlayer.GetIdentity().GetName() + " killed " + victimName + " (" + dist.ToString() + " m)";
+				string weapon = "";
+				if (killerEnt != killerPlayer)
+					weapon = killerEnt.GetDisplayName();
+				else if (killerPlayer.GetItemInHands())
+					weapon = killerPlayer.GetItemInHands().GetDisplayName();
+				msg = killerPlayer.GetIdentity().GetName() + " killed " + victimName;
+				if (weapon != "")
+					msg = msg + " with " + weapon;
+				msg = msg + " (" + dist.ToString() + " m)";
+			}
+			else if (!killerPlayer && killerEnt.IsInherited(ZombieBase))
+			{
+				msg = victimName + " was killed by infected";
 			}
 		}
 
@@ -106,7 +137,38 @@ modded class StaminaHandler
 		}
 	}`);
     }
+    const zones = activeZones(p);
+    if (zones.length) pb.unshift('\t// Which safe zone this player is in (-1 = none). Used by the safe zone checker in MissionServer.\n\tint m_' + mod + '_Zone = -1;');
     if (pb.length) out.world.push({ name: 'PlayerBase.c', code: 'modded class PlayerBase\n{\n' + pb.join('\n\n') + '\n}\n' });
+
+    // ----- 4_World: eat / drink effects for new items
+    const eff = (p.items || []).filter((it) => trim(it.cls) && (it.kind === 'food' || it.kind === 'drink') && hasEffects(it.effects));
+    if (eff.length) {
+      let code = '// Effects when players eat or drink these items. Scaled by how much of the item each bite uses.\n';
+      code += 'modded class Edible_Base\n{\n\toverride void OnConsume(float amount, PlayerBase consumer)\n\t{\n\t\tsuper.OnConsume(amount, consumer);\n';
+      code += '\t\tif (!GetGame().IsServer() || !consumer)\n\t\t\treturn;\n\t\tstring type = GetType();\n';
+      code += '\t\tfloat share = 1;\n\t\tif (GetQuantityMax() > 0)\n\t\t\tshare = amount / GetQuantityMax();\n';
+      eff.forEach((it, i) => {
+        const e = it.effects;
+        code += `\t\t${i ? 'else if' : 'if'} (type == ${es(trim(it.cls))})\n\t\t{\n`;
+        if (num(e.health)) code += `\t\t\tconsumer.AddHealth("", "Health", ${num(e.health)} * share);\n`;
+        if (num(e.blood)) code += `\t\t\tconsumer.AddHealth("", "Blood", ${num(e.blood)} * share);\n`;
+        if (num(e.shock)) code += `\t\t\tconsumer.AddHealth("", "Shock", ${num(e.shock)} * share);\n`;
+        if (e.cure) code += '\t\t\tconsumer.RemoveAllAgents();\n';
+        if (e.bleeding) code += '\t\t\tif (consumer.GetBleedingManagerServer())\n\t\t\t\tconsumer.GetBleedingManagerServer().RemoveAllSources();\n';
+        code += '\t\t}\n';
+      });
+      code += '\t}\n}\n';
+      out.world.push({ name: 'ItemEffects.c', code });
+    }
+
+    // ----- 4_World: indestructible base building
+    if (f.baseNoDamage || f.tentsNoDamage) {
+      let code = '// Base building can\'t be damaged (no raiding by force). Players can still dismantle their own builds.\n';
+      if (f.baseNoDamage) code += 'modded class BaseBuildingBase\n{\n\toverride void EEInit()\n\t{\n\t\tsuper.EEInit();\n\t\tif (GetGame().IsServer())\n\t\t\tSetAllowDamage(false);\n\t}\n}\n';
+      if (f.tentsNoDamage) code += (f.baseNoDamage ? '\n' : '') + 'modded class TentBase\n{\n\toverride void EEInit()\n\t{\n\t\tsuper.EEInit();\n\t\tif (GetGame().IsServer())\n\t\t\tSetAllowDamage(false);\n\t}\n}\n';
+      out.world.push({ name: 'BaseBuilding.c', code });
+    }
 
     // ----- 4_World: recipes
     const recipes = (p.recipes || []).filter((r) => trim(r.result) && r.ing && lines(String(r.ing[0].items).split(',')).length);
@@ -148,7 +210,15 @@ modded class StaminaHandler
     }
 
     // ----- 5_Mission: MissionServer
-    const fields = [], onInit = [], onConnect = [], methods = [];
+    const fields = [], onInit = [], onConnect = [], onDisconnect = [], methods = [];
+    const tellAll = (title, expr, secs) =>
+`		array<Man> everyone = new array<Man>;
+		GetGame().GetPlayers(everyone);
+		foreach (Man m : everyone)
+		{
+			if (m)
+				NotificationSystem.SendNotificationToPlayerExtended(m, ${secs || 8}, ${es(title)}, ${expr});
+		}`;
     if (f.welcome && f.welcome.enabled) {
       const parts = String(f.welcome.text || '').split('{name}').map(es);
       onConnect.push(
@@ -157,6 +227,118 @@ modded class StaminaHandler
 			string welcomeText = ${parts.join(' + identity.GetName() + ')};
 			NotificationSystem.SendNotificationToPlayerIdentityExtended(identity, ${Math.max(3, num(f.welcome.seconds) ?? 12)}, ${es(f.welcome.title || 'Welcome')}, welcomeText);
 		}`);
+    }
+    if (f.joinLeave) {
+      onConnect.push(`		if (identity)\n		{\n			string joinText = identity.GetName() + " joined the server";\n	${tellAll('Players', 'joinText', 5).replace(/\n/g, '\n\t')}\n		}`);
+      onDisconnect.push(`		if (player && player.GetIdentity())\n		{\n			string leaveText = player.GetIdentity().GetName() + " left the server";\n	${tellAll('Players', 'leaveText', 5).replace(/\n/g, '\n\t')}\n		}`);
+    }
+    if (f.time && f.time.mode === 'fixed') {
+      const hour = Math.max(0, Math.min(23, Math.round(num(f.time.hour) ?? 12)));
+      onInit.push(`		${mod}_SetTime();`);
+      onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_SetTime, 600000, true);`);
+      methods.push(
+`	// Time of day stays around ${String(hour).padStart(2, '0')}:00 (reset every 10 minutes).
+	void ${mod}_SetTime()
+	{
+		int year;
+		int month;
+		int day;
+		int hour;
+		int minute;
+		GetGame().GetWorld().GetDate(year, month, day, hour, minute);
+		GetGame().GetWorld().SetDate(year, month, day, ${hour}, 0);
+	}`);
+    }
+    const rs = f.restart || {};
+    const warns = String(rs.warnings || '').split(/[\s,]+/).map(Number).filter((x) => Number.isFinite(x) && x > 0);
+    if (rs.enabled && num(rs.hours) > 0 && warns.length) {
+      const total = Math.round(num(rs.hours) * 60);
+      warns.filter((w) => w < total).forEach((w) => {
+        onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_RestartWarning, ${(total - w) * 60000}, false, ${Math.round(w)});`);
+      });
+      methods.push(
+`	// Restart warnings, counted from server start. Your host or restart tool does the actual restart every ${num(rs.hours)} h.
+	void ${mod}_RestartWarning(int minutes)
+	{
+		string text = "Server restarts in " + minutes.ToString() + " minute";
+		if (minutes != 1)
+			text = text + "s";
+${tellAll('Restart', 'text', 12)}
+	}`);
+    }
+    if (zones.length) {
+      const z = f.zones;
+      onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_CheckZones, 2000, true);`);
+      if (z.clearAI) onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_ClearZones, 10000, true);`);
+      let body = `	// Safe zones: ${zones.map((x) => x.name).join(', ')}\n`;
+      body += `	void ${mod}_ZoneSetup(out array<vector> centers, out array<float> radii, out array<string> names)\n\t{\n`;
+      body += '\t\tcenters = new array<vector>;\n\t\tradii = new array<float>;\n\t\tnames = new array<string>;\n';
+      zones.forEach((x) => {
+        body += `\t\tcenters.Insert(Vector(${x.x}, 0, ${x.z}));\n\t\tradii.Insert(${x.radius});\n\t\tnames.Insert(${es(x.name)});\n`;
+      });
+      body += '\t}\n\n';
+      body +=
+`	void ${mod}_CheckZones()
+	{
+		array<vector> centers;
+		array<float> radii;
+		array<string> names;
+		${mod}_ZoneSetup(centers, radii, names);
+		array<Man> players = new array<Man>;
+		GetGame().GetPlayers(players);
+		foreach (Man m : players)
+		{
+			PlayerBase pb = PlayerBase.Cast(m);
+			if (!pb || !pb.IsAlive())
+				continue;
+			vector pos = pb.GetPosition();
+			int inside = -1;
+			for (int i = 0; i < centers.Count(); i++)
+			{
+				vector center = centers[i];
+				float dx = pos[0] - center[0];
+				float dz = pos[2] - center[2];
+				if (dx * dx + dz * dz <= radii[i] * radii[i])
+				{
+					inside = i;
+					break;
+				}
+			}
+			if (inside == pb.m_${mod}_Zone)
+				continue;
+${z.god ? `			pb.SetAllowDamage(inside < 0);
+` : ''}${z.message ? `			if (inside >= 0)
+				NotificationSystem.SendNotificationToPlayerExtended(pb, 5, "Safe zone", "You entered " + names[inside] + ${es(z.god ? ". You can't be hurt here." : '.')});
+			else
+				NotificationSystem.SendNotificationToPlayerExtended(pb, 5, "Safe zone", "You left " + names[pb.m_${mod}_Zone] + ${es(z.god ? '. You can be hurt again.' : '.')});
+` : ''}			pb.m_${mod}_Zone = inside;
+		}
+	}`;
+      if (z.clearAI) {
+        body += `
+
+	// Removes infected and animals inside safe zones.
+	void ${mod}_ClearZones()
+	{
+		array<vector> centers;
+		array<float> radii;
+		array<string> names;
+		${mod}_ZoneSetup(centers, radii, names);
+		for (int i = 0; i < centers.Count(); i++)
+		{
+			vector c = centers[i];
+			c[1] = GetGame().SurfaceY(c[0], c[2]);
+			array<Object> found = new array<Object>;
+			GetGame().GetObjectsAtPosition(c, radii[i], found, null);
+			foreach (Object obj : found)
+			{
+				if (obj && (obj.IsInherited(ZombieBase) || obj.IsInherited(AnimalBase)))
+					GetGame().ObjectDelete(obj);
+			}
+		}
+	}`;
+      }
+      methods.push(body);
     }
     const msgs = lines(f.broadcast && f.broadcast.messages);
     if (f.broadcast && f.broadcast.enabled && msgs.length) {
@@ -199,7 +381,8 @@ modded class StaminaHandler
     const lo = p.loadout || {};
     const loItems = lines(lo.items).map(parseLoadoutLine).filter((x) => x.cls);
     const hands = parseLoadoutLine(lo.hands || '');
-    if (lo.enabled && (loItems.length || hands.cls || lo.clear)) {
+    const points = spawnPoints(lo.points);
+    if (lo.enabled && (loItems.length || hands.cls || lo.clear || points.length || lo.fullStats)) {
       let body =
 `	// Starting loadout. Runs after the mission's own StartingEquipSetup, so it works with any init.c.
 	override void EquipCharacter(MenuDefaultCharacterData char_data)
@@ -221,6 +404,14 @@ modded class StaminaHandler
 				GetGame().ObjectDelete(e);
 		}
 `;
+      }
+      if (points.length) {
+        body += '\n\t\t// move fresh spawns to one of your spawn points\n\t\tarray<vector> points = new array<vector>;\n';
+        points.forEach((pt) => { body += `\t\tpoints.Insert(Vector(${pt.x}, 0, ${pt.z}));\n`; });
+        body += '\t\tvector spawnPos = points.GetRandomElement();\n\t\tspawnPos[1] = GetGame().SurfaceY(spawnPos[0], spawnPos[2]);\n\t\tplayer.SetPosition(spawnPos);\n';
+      }
+      if (lo.fullStats) {
+        body += '\n\t\t// start fed and hydrated\n\t\tif (player.GetStatEnergy())\n\t\t\tplayer.GetStatEnergy().Set(player.GetStatEnergy().GetMax());\n\t\tif (player.GetStatWater())\n\t\t\tplayer.GetStatWater().Set(player.GetStatWater().GetMax());\n';
       }
       body += '\n\t\tEntityAI item;\n';
       for (const it of loItems) {
@@ -260,11 +451,12 @@ modded class StaminaHandler
 	}`;
       methods.push(body);
     }
-    if (fields.length || onInit.length || onConnect.length || methods.length) {
+    if (fields.length || onInit.length || onConnect.length || onDisconnect.length || methods.length) {
       const parts = [];
       if (fields.length) parts.push(fields.join('\n'));
       if (onInit.length) parts.push(`\toverride void OnInit()\n\t{\n\t\tsuper.OnInit();\n${onInit.join('\n')}\n\t}`);
       if (onConnect.length) parts.push(`\toverride void InvokeOnConnect(PlayerBase player, PlayerIdentity identity)\n\t{\n\t\tsuper.InvokeOnConnect(player, identity);\n${onConnect.join('\n')}\n\t}`);
+      if (onDisconnect.length) parts.push(`\toverride void InvokeOnDisconnect(PlayerBase player)\n\t{\n${onDisconnect.join('\n')}\n\t\tsuper.InvokeOnDisconnect(player);\n\t}`);
       parts.push(...methods);
       out.mission.push({ name: 'MissionServer.c', code: 'modded class MissionServer\n{\n' + parts.join('\n\n') + '\n}\n' });
     }
@@ -371,31 +563,122 @@ modded class StaminaHandler
   }
 
   // ---------------------------------------------------------------- economy
+  const FLAG_NAMES = ['count_in_cargo', 'count_in_hoarder', 'count_in_map', 'count_in_player', 'crafted', 'deloot'];
+  const DEFAULT_FLAGS = { count_in_cargo: 0, count_in_hoarder: 0, count_in_map: 1, count_in_player: 0, crafted: 0, deloot: 0 };
   function typeEntry(name, s) {
     const n = (v, d) => (num(v) ?? d);
+    const flags = Object.assign({}, DEFAULT_FLAGS, s.flags || {});
     const L = [`\t<type name="${xml(name)}">`,
       `\t\t<nominal>${n(s.nominal, 10)}</nominal>`, `\t\t<lifetime>${n(s.lifetime, 14400)}</lifetime>`,
       `\t\t<restock>${n(s.restock, 0)}</restock>`, `\t\t<min>${n(s.min, 5)}</min>`,
       `\t\t<quantmin>${n(s.quantmin, -1)}</quantmin>`, `\t\t<quantmax>${n(s.quantmax, -1)}</quantmax>`,
       `\t\t<cost>${n(s.cost, 100)}</cost>`,
-      '\t\t<flags count_in_cargo="0" count_in_hoarder="0" count_in_map="1" count_in_player="0" crafted="0" deloot="0"/>',
-      `\t\t<category name="${xml(s.category || 'tools')}"/>`];
+      `\t\t<flags ${FLAG_NAMES.map((k) => `${k}="${num(flags[k]) ? 1 : 0}"`).join(' ')}/>`];
+    if (s.category) L.push(`\t\t<category name="${xml(s.category)}"/>`);
     (s.usage || []).forEach((u) => L.push(`\t\t<usage name="${xml(u)}"/>`));
     (s.value || []).forEach((v) => L.push(`\t\t<value name="${xml(v)}"/>`));
+    (s.tag || []).forEach((t) => L.push(`\t\t<tag name="${xml(t)}"/>`));
     L.push('\t</type>');
     return L.join('\n');
   }
+
+  // Reads a types.xml (the server's loot table) into plain objects.
+  function parseTypes(text) {
+    const out = [];
+    const unxml = (v) => String(v).replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    const body = String(text || '').replace(/<!--[\s\S]*?-->/g, '');
+    const re = /<type\s+name\s*=\s*"([^"]+)"\s*(\/>|>([\s\S]*?)<\/type>)/g;
+    let m;
+    while ((m = re.exec(body))) {
+      const inner = m[3] || '';
+      const val = (tag) => { const r = new RegExp(`<${tag}>\\s*(-?[\\d.]+)\\s*</${tag}>`).exec(inner); return r ? Number(r[1]) : null; };
+      const names = (tag) => [...inner.matchAll(new RegExp(`<${tag}\\s+name\\s*=\\s*"([^"]*)"`, 'g'))].map((x) => unxml(x[1]));
+      const flags = {};
+      const fm = /<flags\s+([^>]*?)\/?>/.exec(inner);
+      if (fm) for (const a of fm[1].matchAll(/(\w+)\s*=\s*"(\d+)"/g)) flags[a[1]] = Number(a[2]);
+      out.push({
+        name: unxml(m[1]), nominal: val('nominal') ?? 0, lifetime: val('lifetime') ?? 0, restock: val('restock') ?? 0,
+        min: val('min') ?? 0, quantmin: val('quantmin') ?? -1, quantmax: val('quantmax') ?? -1, cost: val('cost') ?? 100,
+        flags, category: names('category')[0] || '', usage: names('usage'), value: names('value'), tag: names('tag'),
+      });
+    }
+    return out;
+  }
+
+  // Every loot entry the mod writes, by class name. Later sources win: new items, vanilla changes, loot editor.
+  function lootEntries(p) {
+    const map = new Map();
+    for (const it of p.items || []) if (trim(it.cls) && it.spawn && it.spawn.enabled) map.set(trim(it.cls), { src: 'item', s: it.spawn });
+    for (const o of p.overrides || []) if (trim(o.cls) && o.spawn && o.spawn.enabled) map.set(trim(o.cls), { src: 'change', s: o.spawn });
+    for (const [name, e] of Object.entries(p.loot || {})) map.set(name, { src: 'loot', s: e });
+    return map;
+  }
   function buildTypes(p) {
-    const rows = [];
-    for (const it of p.items || []) if (trim(it.cls) && it.spawn && it.spawn.enabled) rows.push(typeEntry(trim(it.cls), it.spawn));
-    for (const o of p.overrides || []) if (trim(o.cls) && o.spawn && o.spawn.enabled) rows.push(typeEntry(trim(o.cls), o.spawn));
+    const rows = [...lootEntries(p)].map(([name, e]) => typeEntry(name, e.s));
     if (!rows.length) return null;
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<types>\n' + rows.join('\n') + '\n</types>\n';
   }
 
+  // "ClassName" or "ClassName, 50" / "ClassName 50%" -> { cls, chance 0-1 }
+  function chanceLine(line) {
+    const m = /^([A-Za-z_][\w]*)\s*[,\s]\s*([\d.]+)\s*%?$/.exec(trim(line));
+    if (m) return { cls: m[1], chance: Math.max(0, Math.min(1, Number(m[2]) / 100)) };
+    const c = trim(line);
+    return /^[A-Za-z_]\w*$/.test(c) ? { cls: c, chance: 1 } : null;
+  }
+  function spawnWith(s) {
+    if (!s) return { attach: [], cargo: [] };
+    return { attach: lines(s.attach).map(chanceLine).filter(Boolean), cargo: lines(s.cargo).map(chanceLine).filter(Boolean) };
+  }
+  function buildSpawnable(p) {
+    const rows = [];
+    const add = (name, s) => {
+      const w = spawnWith(s);
+      if (!w.attach.length && !w.cargo.length) return;
+      const L = [`\t<type name="${xml(name)}">`];
+      w.attach.forEach((a) => L.push(`\t\t<attachments chance="${a.chance.toFixed(2)}">`, `\t\t\t<item name="${xml(a.cls)}" chance="1.00" />`, '\t\t</attachments>'));
+      w.cargo.forEach((a) => L.push(`\t\t<cargo chance="${a.chance.toFixed(2)}">`, `\t\t\t<item name="${xml(a.cls)}" chance="1.00" />`, '\t\t</cargo>'));
+      L.push('\t</type>');
+      rows.push(L.join('\n'));
+    };
+    for (const it of p.items || []) if (trim(it.cls)) add(trim(it.cls), it.spawn);
+    for (const o of p.overrides || []) if (trim(o.cls)) add(trim(o.cls), o.spawn);
+    if (!rows.length) return null;
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<spawnabletypes>\n' + rows.join('\n') + '\n</spawnabletypes>\n';
+  }
+
+  // serverDZ.cfg settings the Server settings page can change
+  const SERVER_SETTINGS = [
+    ['hostname', 'text', 'Server name'], ['password', 'text', 'Password to join'], ['passwordAdmin', 'text', 'Admin password'],
+    ['maxPlayers', 'int', 'Max players'], ['disable3rdPerson', 'bool', 'First person only'], ['disableCrosshair', 'bool', 'No crosshair'],
+    ['disablePersonalLight', 'bool', 'No personal light at night'], ['lightingConfig', 'int', 'Night brightness (0 bright, 1 dark)'],
+    ['serverTime', 'text', 'Start time ("SystemTime" or "2026/6/15/12/00")'], ['serverTimeAcceleration', 'num', 'Day speed (x)'],
+    ['serverNightTimeAcceleration', 'num', 'Night speed (x, on top of day speed)'], ['serverTimePersistent', 'bool', 'Keep time across restarts'],
+    ['disableVoN', 'bool', 'No voice chat'], ['vonCodecQuality', 'int', 'Voice quality (0-30)'],
+    ['respawnTime', 'int', 'Respawn wait (seconds)'], ['loginQueueMaxPlayers', 'int', 'Login queue size'],
+  ];
+  function cfgValue(type, v) {
+    if (v === '' || v == null) return null;
+    if (type === 'text') return '"' + String(v).replace(/"/g, '').replace(/[;\r\n]/g, '') + '"';
+    if (type === 'bool') return v === true || v === 1 || v === '1' ? '1' : '0';
+    const x = Number(v);
+    if (!Number.isFinite(x)) return null;
+    return String(type === 'int' ? Math.round(x) : x);
+  }
+  function serverCfgLines(p) {
+    const s = p.server || {};
+    return SERVER_SETTINGS.map(([k, t]) => [k, cfgValue(t, s[k])]).filter(([, v]) => v != null).map(([k, v]) => `${k} = ${v};`);
+  }
+
   // ---------------------------------------------------------------- checks
-  function validate(p, mod, scripts) {
+  function validate(p, mod, scripts, known) {
     const errors = [], warnings = [];
+    // names the game knows (from a loaded types.xml) plus the mod's own items
+    const own = new Set((p.items || []).map((i) => trim(i.cls)));
+    const checkName = (name, where) => {
+      if (!known || known.size < 100 || !name || own.has(name) || known.has(name.toLowerCase())) return;
+      warnings.push(`${where}: "${name}" isn't in the loaded loot table. Check the spelling (class names are exact).`);
+    };
     if (!trim(p.meta.name)) errors.push('Give your mod a name on the Mod details page.');
     else if (mod !== p.meta.name) warnings.push(`The mod name will be used as "${mod}" (letters, numbers and _ only).`);
     const seen = new Set();
@@ -416,20 +699,54 @@ modded class StaminaHandler
         if (tp && !/\.(paa|rvmat)$/i.test(tp) && !tp.startsWith('#')) warnings.push(`${label}: texture "${trim(t)}" should be a .paa file (convert with DayZ Tools → ImageToPAA).`);
       });
       if (it.spawn && it.spawn.enabled && !(it.spawn.usage || []).length) warnings.push(`${label}: loot is on but no spawn places are ticked, so it won't spawn anywhere.`);
+      lines(it.spawn && it.spawn.attach).concat(lines(it.spawn && it.spawn.cargo)).forEach((l) => {
+        const c = chanceLine(l);
+        if (!c) warnings.push(`${label}: "${l}" in "spawns with" isn't a class name (write ClassName or ClassName, 50).`);
+        else checkName(c.cls, label);
+      });
     });
     (p.overrides || []).forEach((o, i) => {
       const label = trim(o.cls) || `Change ${i + 1}`;
       if (!trim(o.cls)) errors.push(`${label}: needs the vanilla class name.`);
       if (trim(o.props) && !trim(o.parent)) errors.push(`${label}: changing config needs the vanilla parent class (exactly as in the game's config).`);
       if (trim(o.props) && !trim(o.addon)) warnings.push(`${label}: set "comes from addon" so your change loads after vanilla.`);
-      if (!trim(o.props) && !(o.spawn && o.spawn.enabled)) warnings.push(`${label}: nothing is changed yet.`);
+      const sw = spawnWith(o.spawn);
+      if (!trim(o.props) && !(o.spawn && o.spawn.enabled) && !sw.attach.length && !sw.cargo.length) warnings.push(`${label}: nothing is changed yet.`);
+      checkName(trim(o.cls), label);
     });
+    for (const [name, e] of Object.entries(p.loot || {})) {
+      if ((num(e.min) ?? 0) > (num(e.nominal) ?? 0)) warnings.push(`Loot editor, ${name}: "min" is higher than "nominal", so the server keeps trying to spawn more.`);
+    }
+    const sources = {};
+    (p.items || []).forEach((it) => { if (it.spawn && it.spawn.enabled) sources[trim(it.cls)] = (sources[trim(it.cls)] || 0) + 1; });
+    (p.overrides || []).forEach((o) => { if (o.spawn && o.spawn.enabled) sources[trim(o.cls)] = (sources[trim(o.cls)] || 0) + 1; });
+    Object.keys(p.loot || {}).forEach((n) => { sources[n] = (sources[n] || 0) + 1; });
+    Object.entries(sources).filter(([, n]) => n > 1).forEach(([name]) => warnings.push(`${name} has loot settings in more than one place. The Loot editor's version wins, then Change vanilla.`));
     (p.recipes || []).forEach((r, i) => {
       const label = trim(r.name) || `Recipe ${i + 1}`;
       if (!trim(r.result)) errors.push(`${label}: needs a result item.`);
       if (!r.ing || !trim(r.ing[0].items) || !trim(r.ing[1].items)) errors.push(`${label}: needs two ingredients.`);
+      if (r.ing) r.ing.forEach((g) => String(g.items || '').split(',').map(trim).filter(Boolean).forEach((n) => checkName(n, label)));
+      checkName(trim(r.result), label);
     });
-    if (p.loadout && p.loadout.enabled && !lines(p.loadout.items).length && !trim(p.loadout.hands)) warnings.push('Spawn loadout is on but has no items.');
+    if (p.loadout && p.loadout.enabled) {
+      lines(p.loadout.items).map(parseLoadoutLine).forEach((x) => { checkName(x.cls, 'Spawn loadout'); x.children.forEach((c) => checkName(c, 'Spawn loadout')); });
+      const h = parseLoadoutLine(p.loadout.hands || '');
+      if (h.cls) { checkName(h.cls, 'Spawn loadout'); h.children.forEach((c) => checkName(c, 'Spawn loadout')); }
+      lines(p.loadout.points).forEach((l) => { if (!xz(l)) warnings.push(`Spawn point "${l}" should be "x z" or "x y z" numbers.`); });
+    }
+    const z = p.features && p.features.zones;
+    if (z && z.enabled) {
+      (z.list || []).forEach((x, i) => {
+        if (!xz(x.pos)) warnings.push(`Safe zone ${trim(x.name) || i + 1}: position should be "x z" or "x y z" numbers.`);
+        if (!(num(x.radius) > 0)) warnings.push(`Safe zone ${trim(x.name) || i + 1}: needs a radius in metres.`);
+      });
+      if (!activeZones(p).length) warnings.push('Safe zones are on but none is complete yet.');
+    }
+    (p.items || []).forEach((it) => {
+      if (hasEffects(it.effects) && !(it.kind === 'food' || it.kind === 'drink')) warnings.push(`${trim(it.cls)}: eat/drink effects only work on food and drinks.`);
+    });
+    if (p.loadout && p.loadout.enabled && !lines(p.loadout.items).length && !trim(p.loadout.hands) && !lines(p.loadout.points).length && !p.loadout.fullStats && !p.loadout.clear) warnings.push('Spawn loadout is on but has nothing in it.');
     (p.objects || []).forEach((o, i) => { if (!trim(o.type)) warnings.push(`World object ${i + 1}: no class name, it will be skipped.`); });
     for (const k of ['game', 'world', 'mission']) {
       for (const f of scripts[k]) {
@@ -459,9 +776,9 @@ WHAT'S IN THIS FOLDER
     mod.cpp               Name and info shown in the launcher.
     keys\\                 Put ${mod}.bikey here after signing (see below).
   source\\${mod}\\          The unpacked files, if you want to edit them by hand.
-${hasTypes ? '  server\\                 Loot settings (types.xml) for your server.\n' : ''}  build_pbo.bat           Re-packs source\\${mod} with DayZ Tools after hand edits.
+${hasTypes ? '  server\\                 Loot settings (types.xml, cfgspawnabletypes.xml) for your server.\n' : ''}  build_pbo.bat           Re-packs source\\${mod} with DayZ Tools after hand edits.
   sign_mod.bat            Makes a key and signs the PBO (needed for public servers).
-  ${mod}.dzmod.json        Your project. Open it in DayZ Mod Maker to keep editing.
+  ${mod}.dzmod             Your project. Open it in DayZ Mod Maker to keep editing.
 
 PLAY IT ON YOUR OWN PC (quickest test)
   1. Copy @${mod} into your DayZ Server folder
@@ -474,7 +791,7 @@ ${client ? `  3. Players need the mod too. For a local test, copy @${mod} into y
 ${hasTypes ? `
 TURN ON LOOT SPAWNS
   1. In your mission folder (e.g. mpmissions\\dayzOffline.chernarusplus) make a folder named  ${mod.toLowerCase()}_ce
-  2. Copy server\\types.xml into it.
+  2. Copy the .xml files from the server folder into it (not the snippet).
   3. Open cfgeconomycore.xml in the mission folder and paste the lines from
      server\\cfgeconomycore_snippet.xml just before </economycore>.
   4. Restart the server. New items appear as the loot economy respawns them.
@@ -534,7 +851,8 @@ pause
 
   // ---------------------------------------------------------------- main
   // Returns { mod, pboFiles: [{path, data}], files: [{path, data}] (zip layout), errors, warnings, client }
-  function generate(p, assetData) {
+  // known: optional Set of lower-case class names the game has (from a loaded types.xml), for spelling checks
+  function generate(p, assetData, known) {
     const mod = modId(p);
     const scripts = buildScripts(p, mod);
     const pboFiles = [{ path: 'config.cpp', data: buildConfig(p, mod, scripts) }];
@@ -546,22 +864,28 @@ pause
       if (data) pboFiles.push({ path: a.path, data });
     }
     const types = buildTypes(p);
+    const spawnable = buildSpawnable(p);
     const client = needsClient(p, scripts);
-    const { errors, warnings } = validate(p, mod, scripts);
+    const { errors, warnings } = validate(p, mod, scripts, known);
     const files = [];
     files.push({ path: `@${mod}/mod.cpp`, data: modCpp(p, mod) });
     files.push({ path: `@${mod}/keys/put_${mod}.bikey_here.txt`, data: 'Run sign_mod.bat to create the .bikey that goes in this folder.\n' });
     for (const f of pboFiles) files.push({ path: `source/${mod}/${f.path}`, data: f.data });
-    if (types) {
-      files.push({ path: 'server/types.xml', data: types });
+    if (types) files.push({ path: 'server/types.xml', data: types });
+    if (spawnable) files.push({ path: 'server/cfgspawnabletypes.xml', data: spawnable });
+    if (types || spawnable) {
       files.push({ path: 'server/cfgeconomycore_snippet.xml', data:
 `<!-- Paste inside <economycore> in your mission's cfgeconomycore.xml -->
 <ce folder="${mod.toLowerCase()}_ce">
-	<file name="types.xml" type="types" />
-</ce>
+${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<file name="cfgspawnabletypes.xml" type="spawnabletypes" />\n' : ''}</ce>
 ` });
     }
-    files.push({ path: 'README.txt', data: readme(p, mod, client, !!types) });
+    const cfg = serverCfgLines(p);
+    if (cfg.length) {
+      files.push({ path: 'server/serverDZ_settings.cfg', data:
+        '// Settings for serverDZ.cfg (in your DayZ Server folder).\n// Replace the matching lines there, or use "Save to my server" in DayZ Mod Maker.\n' + cfg.join('\n') + '\n' });
+    }
+    files.push({ path: 'README.txt', data: readme(p, mod, client, !!(types || spawnable)) });
     files.push({ path: 'build_pbo.bat', data: buildBat(mod).replace(/\n/g, '\r\n') });
     files.push({ path: 'sign_mod.bat', data: signBat(mod).replace(/\n/g, '\r\n') });
     return { mod, pboFiles, files, errors, warnings, client, launch: client ? `-mod=@${mod}` : `-servermod=@${mod}` };
@@ -589,5 +913,8 @@ pause
     return out;
   }
 
-  root.DZGen = { generate, modId, texPath, parseEditorExport, requiredAddons };
+  root.DZGen = {
+    generate, modId, texPath, parseEditorExport, requiredAddons, parseTypes, typeEntry, chanceLine,
+    SERVER_SETTINGS, cfgValue, xz,
+  };
 })(typeof window !== 'undefined' ? window : globalThis);

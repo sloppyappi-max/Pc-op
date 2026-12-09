@@ -15,7 +15,7 @@ public partial class App : Application
         base.OnStartup(e);
         DispatcherUnhandledException += OnUnhandled;
 
-        // DayZModMaker.exe "C:\path\MyMod.dzmod.json" opens that project (also used by "Open with").
+        // DayZModMaker.exe "C:\path\MyMod.dzmod" opens that project (used when a .dzmod file is double-clicked).
         string? file = e.Args.FirstOrDefault(a => File.Exists(a));
         var win = new MainWindow(file);
         MainWindow = win;

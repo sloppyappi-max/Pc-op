@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
@@ -21,7 +22,9 @@ internal sealed class Bridge
     private string? _startupFile;
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-    private const string ProjectFilter = "DayZ Mod Maker project (*.dzmod.json)|*.dzmod.json|JSON files (*.json)|*.json";
+    private const string ProjectFilter = "DayZ Mod Maker project (*.dzmod)|*.dzmod;*.dzmod.json|JSON files (*.json)|*.json";
+    private const string ProgId = "DayZModMaker.Project";
+    private Process? _server;
 
     public Bridge(MainWindow win, CoreWebView2 web, string? startupFile)
     {
@@ -67,7 +70,7 @@ internal sealed class Bridge
                     open = ReadProject(_startupFile);
                     _startupFile = null;
                 }
-                return new { version = typeof(Bridge).Assembly.GetName().Version?.ToString(3), paths = PathsInfo(), open };
+                return new { version = typeof(Bridge).Assembly.GetName().Version?.ToString(3), paths = PathsInfo(), open, associated = IsAssociated() };
             }
             case "app.state":
                 _win.SetDocState(Str(a, "title") ?? "Untitled", a.TryGetProperty("dirty", out var d) && d.GetBoolean());
@@ -75,6 +78,9 @@ internal sealed class Bridge
             case "app.close":
                 _win.CloseWithoutAsking();
                 return null;
+            case "app.associate":
+                Associate();
+                return new { associated = IsAssociated() };
             case "ui.ask":
                 return MessageBox.Show(_win, Str(a, "text") ?? "", "DayZ Mod Maker", MessageBoxButton.YesNo, MessageBoxImage.Question)
                        == MessageBoxResult.Yes;
@@ -101,7 +107,7 @@ internal sealed class Bridge
                     var dlg = new SaveFileDialog
                     {
                         Filter = ProjectFilter, Title = "Save project", InitialDirectory = ProjectsDir(),
-                        FileName = (Str(a, "name") ?? "MyMod") + ".dzmod.json", AddExtension = true,
+                        FileName = (Str(a, "name") ?? "MyMod") + ".dzmod", DefaultExt = ".dzmod", AddExtension = true,
                     };
                     if (dlg.ShowDialog(_win) != true) return null;
                     path = dlg.FileName;
@@ -262,11 +268,97 @@ internal sealed class Bridge
                 var mod = ModArg(a);
                 var server = RequireServer();
                 if (!Directory.Exists(Path.Combine(server, "@" + mod))) throw new InvalidOperationException("Install the mod on the server first.");
-                Process.Start(new ProcessStartInfo(Path.Combine(server, "DayZServer_x64.exe"), Launcher.ServerArgs(mod, Bool(a, "client")))
+                if (ServerProcesses(server).Count > 0) throw new InvalidOperationException("Your DayZ Server is already running. Stop it first, then start it again to load the new build.");
+                _server = Process.Start(new ProcessStartInfo(Path.Combine(server, "DayZServer_x64.exe"), Launcher.ServerArgs(mod, Bool(a, "client")))
                 {
                     WorkingDirectory = server, UseShellExecute = true,
                 });
                 return new[] { "Started DayZ Server. It takes a minute or two to load; its window shows when it's ready." };
+            }
+            case "server.status":
+            {
+                var server = _settings.ServerDir;
+                return new { running = SteamLocator.IsServerDir(server) && ServerProcesses(server!).Count > 0 };
+            }
+            case "server.stop":
+            {
+                var server = RequireServer();
+                var running = ServerProcesses(server);
+                if (running.Count == 0) return new[] { "The server isn't running." };
+                await Task.Run(() =>
+                {
+                    foreach (var p in running)
+                    {
+                        try
+                        {
+                            p.CloseMainWindow();
+                            if (!p.WaitForExit(5000)) { p.Kill(); p.WaitForExit(5000); }
+                        }
+                        catch (InvalidOperationException) { } // already gone
+                    }
+                });
+                _server = null;
+                return new[] { "Stopped DayZ Server." };
+            }
+            case "server.readCfg":
+            {
+                var server = RequireServer();
+                var cfg = Path.Combine(server, "serverDZ.cfg");
+                if (!File.Exists(cfg)) throw new FileNotFoundException("serverDZ.cfg was not found in the server folder.", cfg);
+                var keys = a.TryGetProperty("keys", out var k) ? k.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new List<string>();
+                return new { file = cfg, values = ConfigPatcher.ReadCfgValues(await File.ReadAllTextAsync(cfg), keys) };
+            }
+            case "server.writeCfg":
+            {
+                var server = RequireServer();
+                var cfg = Path.Combine(server, "serverDZ.cfg");
+                if (!File.Exists(cfg)) throw new FileNotFoundException("serverDZ.cfg was not found in the server folder.", cfg);
+                var pairs = a.GetProperty("values").EnumerateObject().Select(p => (Key: p.Name, Value: p.Value.GetString() ?? "")).ToList();
+                foreach (var (key, value) in pairs)
+                    if (!ConfigPatcher.IsSafeCfgPair(key, value)) throw new ArgumentException($"{key} has a value the server can't read: {value}");
+                var text = await File.ReadAllTextAsync(cfg);
+                var updated = pairs.Aggregate(text, (t, p) => ConfigPatcher.SetCfgValue(t, p.Key, p.Value));
+                if (updated == text) return new[] { "serverDZ.cfg already has these settings." };
+                var bak = ConfigPatcher.Backup(cfg);
+                await File.WriteAllTextAsync(cfg, updated);
+                return new[] { $"Saved {pairs.Count} settings to serverDZ.cfg (backup: {Path.GetFileName(bak)}).", "Restart the server for them to take effect." };
+            }
+            case "server.restoreBackups":
+            {
+                var server = RequireServer();
+                var mission = _settings.Mission;
+                return await Task.Run(() => ModFiles.RestoreServerBackups(server, mission));
+            }
+            case "loot.readTypes":
+            {
+                string? file = null;
+                if (Bool(a, "pick"))
+                {
+                    var dlg = new OpenFileDialog { Title = "Pick a types.xml", Filter = "types.xml|*.xml" };
+                    if (dlg.ShowDialog(_win) != true) return null;
+                    file = dlg.FileName;
+                }
+                else
+                {
+                    var server = RequireServer();
+                    if (string.IsNullOrWhiteSpace(_settings.Mission)) throw new InvalidOperationException("Pick your server's mission on the Test in DayZ page first.");
+                    file = Path.Combine(server, "mpmissions", _settings.Mission, "db", "types.xml");
+                    if (!File.Exists(file)) throw new FileNotFoundException($"{file} was not found.", file);
+                }
+                return new { file, text = await File.ReadAllTextAsync(file) };
+            }
+            case "tools.publisher":
+            {
+                var tools = new DayZTools(RequireTools());
+                if (!File.Exists(tools.Publisher)) throw new FileNotFoundException("Publisher.exe was not found in DayZ Tools\\Bin\\Publisher.", tools.Publisher);
+                var mod = ModArg(a);
+                var folder = Path.Combine(_settings.EffectiveOutputDir, mod, "@" + mod);
+                Process.Start(new ProcessStartInfo(tools.Publisher) { WorkingDirectory = Path.GetDirectoryName(tools.Publisher), UseShellExecute = true });
+                return new[]
+                {
+                    "Opened the DayZ Tools Publisher.",
+                    Directory.Exists(folder) ? $"Point it at the mod folder: {folder}" : "Build the mod first, then point the Publisher at its @ folder.",
+                };
             }
             case "launch.game":
             {
@@ -297,6 +389,43 @@ internal sealed class Bridge
     }
 
     // ------------------------------------------------------------------ helpers
+    /// <summary>DayZ Server processes started from this server folder.</summary>
+    private static List<Process> ServerProcesses(string serverDir)
+    {
+        var exe = Path.GetFullPath(Path.Combine(serverDir, "DayZServer_x64.exe"));
+        var list = new List<Process>();
+        foreach (var p in Process.GetProcessesByName("DayZServer_x64"))
+        {
+            try
+            {
+                if (string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)) list.Add(p);
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+        }
+        return list;
+    }
+
+    private static string OpenCommand => $"\"{Environment.ProcessPath}\" \"%1\"";
+
+    private static bool IsAssociated() =>
+        Registry.GetValue($@"HKEY_CURRENT_USER\Software\Classes\{ProgId}\shell\open\command", "", null) as string == OpenCommand &&
+        Registry.GetValue(@"HKEY_CURRENT_USER\Software\Classes\.dzmod", "", null) as string == ProgId;
+
+    /// <summary>Makes .dzmod files open in this program (for the current Windows user only).</summary>
+    private static void Associate()
+    {
+        using (var ext = Registry.CurrentUser.CreateSubKey(@"Software\Classes\.dzmod")) ext.SetValue("", ProgId);
+        using (var prog = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ProgId}"))
+        {
+            prog.SetValue("", "DayZ Mod Maker project");
+            using (var icon = prog.CreateSubKey("DefaultIcon")) icon.SetValue("", $"\"{Environment.ProcessPath}\",0");
+            using (var cmd = prog.CreateSubKey(@"shell\open\command")) cmd.SetValue("", OpenCommand);
+        }
+        SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED
+    }
+
+    [DllImport("shell32.dll")]
+    private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
     private static string? Str(JsonElement a, string name) =>
         a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 

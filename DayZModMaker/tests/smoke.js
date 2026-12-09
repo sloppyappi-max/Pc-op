@@ -52,6 +52,59 @@ for (const name of Object.keys(C.TEMPLATES)) {
     fs.writeFileSync(path.join(out, r.mod + '.pbo'), pbo);
   }
 }
+// loot table: read a types.xml, change entries, write them back out
+const sample = `<?xml version="1.0"?>
+<types>
+  <!-- a comment with <type name="Nope"> inside -->
+  <type name="AKM">
+    <nominal>5</nominal><lifetime>28800</lifetime><restock>0</restock><min>3</min>
+    <quantmin>-1</quantmin><quantmax>-1</quantmax><cost>100</cost>
+    <flags count_in_cargo="0" count_in_hoarder="0" count_in_map="1" count_in_player="0" crafted="0" deloot="0"/>
+    <category name="weapons"/><usage name="Military"/><value name="Tier3"/><value name="Tier4"/>
+  </type>
+  <type name="Apple &amp; Co">
+    <nominal>40</nominal><lifetime>3600</lifetime><restock>0</restock><min>20</min>
+    <quantmin>-1</quantmin><quantmax>-1</quantmax><cost>100</cost>
+    <flags count_in_cargo="1" count_in_hoarder="0" count_in_map="1" count_in_player="0" crafted="0" deloot="0"/>
+    <category name="food"/><usage name="Town"/><usage name="Village"/>
+  </type>
+  <type name="Empty"/>
+</types>`;
+const parsed = G.parseTypes(sample);
+assert(parsed.length === 3, 'parseTypes count ' + parsed.length);
+assert(parsed[0].name === 'AKM' && parsed[0].nominal === 5 && parsed[0].min === 3 && parsed[0].lifetime === 28800, 'parseTypes values');
+assert(parsed[0].value.join() === 'Tier3,Tier4' && parsed[0].category === 'weapons', 'parseTypes tags');
+assert(parsed[1].name === 'Apple & Co' && parsed[1].flags.count_in_cargo === 1 && parsed[1].usage.join() === 'Town,Village', 'parseTypes entities + flags');
+const reparsed = G.parseTypes('<types>' + parsed.map((e) => G.typeEntry(e.name, e)).join('\n') + '</types>');
+assert(JSON.stringify(reparsed.slice(0, 2)) === JSON.stringify(parsed.slice(0, 2)), 'types.xml round trip');
+assert(reparsed[2].flags.count_in_map === 1, 'missing flags get the game defaults');
+
+const lp = C.blankProject();
+const akm = Object.assign({}, parsed[0], { nominal: 10, min: 6 });
+delete akm.name;
+lp.loot.AKM = akm;
+lp.overrides.push({ cls: 'AKM', parent: '', section: 'CfgWeapons', addon: '', props: '', spawn: Object.assign(C.spawnDefaults('weapons'), { enabled: false, attach: ['Mag_AKM_30Rnd, 50', 'AK_WoodBttstck'], cargo: [] }) });
+lp.server = { hostname: 'My "test" server; x', maxPlayers: '40', disable3rdPerson: '1', serverTimeAcceleration: '4.5', password: '' };
+const lr = G.generate(lp, new Map());
+const file = (n) => (lr.files.find((f) => f.path === n) || {}).data || '';
+const types = G.parseTypes(file('server/types.xml'));
+assert(types.length === 1 && types[0].nominal === 10 && types[0].min === 6 && types[0].value.join() === 'Tier3,Tier4', 'loot editor writes types.xml');
+const sp = file('server/cfgspawnabletypes.xml');
+assert(sp.includes('<type name="AKM">') && sp.includes('<attachments chance="0.50">') && sp.includes('<item name="AK_WoodBttstck" chance="1.00" />'), 'cfgspawnabletypes');
+assert(file('server/cfgeconomycore_snippet.xml').includes('type="spawnabletypes"'), 'economycore snippet lists spawnabletypes');
+const cfg = file('server/serverDZ_settings.cfg');
+assert(cfg.includes('hostname = "My test server x";') && cfg.includes('maxPlayers = 40;') && cfg.includes('disable3rdPerson = 1;') && cfg.includes('serverTimeAcceleration = 4.5;'), 'server cfg lines');
+assert(!cfg.includes('password'), 'empty settings are left out');
+assert(G.chanceLine('Rag 25%').chance === 0.25 && G.chanceLine('Rag').chance === 1 && !G.chanceLine('two words here'), 'chanceLine');
+
+// spelling check only once a real loot table is loaded
+const known = new Set([...C.CLASS_NAMES, ...parsed.map((e) => e.name)].map((n) => n.toLowerCase()));
+const sp2 = C.blankProject();
+sp2.loadout.enabled = true;
+sp2.loadout.items = ['TShirt_Blak'];
+assert(G.generate(sp2, new Map(), known).warnings.some((w) => w.includes('TShirt_Blak')), 'unknown class name warning');
+assert(!G.generate(sp2, new Map()).warnings.some((w) => w.includes('TShirt_Blak')), 'no spelling warning without a loot table');
+
 const ed = G.parseEditorExport('SpawnObject("Land_Wall", "1 2 3", "90 0 0");\nSpawnObject( "Land_Tower" , "4.5 6 7", "0 0 0", 1.0);');
 assert(ed.length === 2 && ed[1].pos === '4.5 6 7', 'editor import');
 console.log(failed ? `${failed} check(s) failed` : 'All checks passed');

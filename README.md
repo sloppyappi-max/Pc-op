@@ -1,7 +1,8 @@
 # Family Hub
 
 > This repo also contains **[DayZ Mod Maker](DayZModMaker/README.md)**, a Windows program for making DayZ PC mods
-> (items, loot, crafting, loadouts, server tweaks, custom scripts) and testing them on a local server.
+> (items, a loot editor, crafting, loadouts, safe zones and other server features, server settings, custom scripts)
+> and testing them on a local server with one click.
 > Download `DayZModMaker-windows-x64` from the **Actions** tab.
 
 A family life manager for your Windows PC. The main screen is a calendar of the current month,

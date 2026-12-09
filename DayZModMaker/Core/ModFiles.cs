@@ -51,6 +51,28 @@ public static class ModFiles
         return dir;
     }
 
+    /// <summary>The cfgeconomycore type for a loot file name.</summary>
+    public static string EconomyType(string fileName) => fileName.ToLowerInvariant() switch
+    {
+        "cfgspawnabletypes.xml" => "spawnabletypes",
+        "events.xml" => "events",
+        _ => "types",
+    };
+
+    /// <summary>Undoes the mod maker's edits to the server: restores the newest backups of serverDZ.cfg and cfgeconomycore.xml.</summary>
+    public static List<string> RestoreServerBackups(string serverDir, string? mission)
+    {
+        var log = new List<string>();
+        var files = new List<string> { Path.Combine(serverDir, "serverDZ.cfg") };
+        if (!string.IsNullOrWhiteSpace(mission)) files.Add(Path.Combine(serverDir, "mpmissions", mission, "cfgeconomycore.xml"));
+        foreach (var f in files)
+        {
+            var restored = ConfigPatcher.RestoreLatestBackup(f);
+            log.Add(restored == null ? $"No backup of {Path.GetFileName(f)} to restore." : $"Restored {Path.GetFileName(f)} from {restored}");
+        }
+        return log;
+    }
+
     public static void CopyDirectory(string from, string to)
     {
         Directory.CreateDirectory(to);
@@ -88,8 +110,12 @@ public static class ModFiles
             log.Add($"Copied key {Path.GetFileName(k)} to the server's keys folder");
         }
 
-        var types = Path.Combine(buildDir, "server", "types.xml");
-        if (File.Exists(types))
+        // loot files: everything in build\server except the hand-install helpers
+        var serverFiles = Directory.Exists(Path.Combine(buildDir, "server"))
+            ? Directory.GetFiles(Path.Combine(buildDir, "server"), "*.xml")
+                .Where(f => !Path.GetFileName(f).Contains("snippet", StringComparison.OrdinalIgnoreCase)).ToList()
+            : new List<string>();
+        if (serverFiles.Count > 0)
         {
             if (string.IsNullOrWhiteSpace(mission))
             {
@@ -104,17 +130,25 @@ public static class ModFiles
                 return log;
             }
             var folder = mod.ToLowerInvariant() + "_ce";
-            Directory.CreateDirectory(Path.Combine(missionDir, folder));
-            File.Copy(types, Path.Combine(missionDir, folder, "types.xml"), overwrite: true);
-            log.Add($"Copied types.xml to mpmissions\\{mission}\\{folder}");
-            var (text, changed) = ConfigPatcher.AddCeFolder(File.ReadAllText(core), folder);
+            var target = Path.Combine(missionDir, folder);
+            if (Directory.Exists(target)) Directory.Delete(target, true); // drop files from older builds
+            Directory.CreateDirectory(target);
+            var entries = new List<(string, string)>();
+            foreach (var f in serverFiles)
+            {
+                var name = Path.GetFileName(f);
+                File.Copy(f, Path.Combine(target, name), overwrite: true);
+                entries.Add((name, EconomyType(name)));
+            }
+            log.Add($"Copied {string.Join(", ", entries.Select(e => e.Item1))} to mpmissions\\{mission}\\{folder}");
+            var (text, changed) = ConfigPatcher.EnsureCeFolder(File.ReadAllText(core), folder, entries);
             if (changed)
             {
                 var bak = ConfigPatcher.Backup(core);
                 File.WriteAllText(core, text);
-                log.Add($"Registered it in cfgeconomycore.xml (backup: {Path.GetFileName(bak)})");
+                log.Add($"Registered them in cfgeconomycore.xml (backup: {Path.GetFileName(bak)})");
             }
-            else log.Add("cfgeconomycore.xml already lists it");
+            else log.Add("cfgeconomycore.xml already lists them");
         }
         return log;
     }

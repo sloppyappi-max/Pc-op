@@ -7,9 +7,12 @@
   const STORE = 'dzmm.project.v1', STORE_ASSETS = 'dzmm.assets.v1';
   const assets = new Map(); // asset path -> Uint8Array
   const ui = { sec: 'mod', item: 0, ov: 0, rec: 0, file: '' };
-  const STORE_DOC = 'dzmm.doc.v1';
+  const STORE_DOC = 'dzmm.doc.v1', STORE_TYPES = 'dzmm.types.v1';
   let P = load();
   let last = null;
+  let lootDb = null; // a loaded types.xml: { file, list, map }
+  let known = null;  // lower-case class names the game knows (from types.xml), for spelling checks
+  const gen = () => G.generate(P, assets, known);
 
   // ------------------------------------------------------------ desktop bridge
   // Inside DayZModMaker.exe the page talks to Windows through WebView2 messages.
@@ -50,7 +53,7 @@
   }
   function fileName(p) { return p ? p.split(/[\\/]/).pop() : ''; }
   function updateTitle() {
-    const name = doc.path ? fileName(doc.path).replace(/\.dzmod\.json$|\.json$/i, '') : (P.meta.name || 'Untitled') + ' (not saved)';
+    const name = doc.path ? fileName(doc.path).replace(/\.dzmod(\.json)?$|\.json$/i, '') : (P.meta.name || 'Untitled') + ' (not saved)';
     if (DESKTOP) call('app.state', { title: name, dirty: doc.dirty }).catch(() => {});
     else document.title = (doc.dirty ? '● ' : '') + name + ' – DayZ Mod Maker';
   }
@@ -74,16 +77,27 @@
   }
 
   // ------------------------------------------------------------ storage
+  // (function declarations: load() runs before the rest of this file)
+  function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
+  // fills in settings added by newer versions and keeps everything the project already has
+  function withDefaults(def, val) {
+    if (val === undefined || val === null) return def;
+    if (isObj(def)) {
+      if (!isObj(val)) return def;
+      const out = {};
+      for (const k of Object.keys(def)) out[k] = withDefaults(def[k], val[k]);
+      for (const k of Object.keys(val)) if (!(k in out)) out[k] = val[k];
+      return out;
+    }
+    if (Array.isArray(def) && !Array.isArray(val)) return def;
+    return val;
+  }
+  function newOverride() { return { cls: '', parent: '', section: 'CfgVehicles', addon: '', props: '', spawn: Object.assign(C.spawnDefaults('tools'), { enabled: false }) }; }
   function migrate(p) {
-    const b = C.blankProject();
-    const out = Object.assign(b, p);
-    out.meta = Object.assign(C.blankProject().meta, p.meta);
-    out.features = Object.assign(C.blankProject().features, p.features);
-    out.features.welcome = Object.assign(C.blankProject().features.welcome, (p.features || {}).welcome);
-    out.features.broadcast = Object.assign(C.blankProject().features.broadcast, (p.features || {}).broadcast);
-    out.loadout = Object.assign(C.blankProject().loadout, p.loadout);
-    out.scripts = Object.assign(C.blankProject().scripts, p.scripts);
-    for (const k of ['items', 'overrides', 'recipes', 'objects', 'assets']) if (!Array.isArray(out[k])) out[k] = [];
+    const out = withDefaults(C.blankProject(), p);
+    out.items = out.items.map((it) => withDefaults(C.makeItem(C.baseOf(it.base) || C.BASES[0], it.cls), it));
+    out.overrides = out.overrides.map((o) => withDefaults(newOverride(), o));
+    out.features.zones.list = out.features.zones.list.map((z) => withDefaults({ name: '', pos: '', radius: 100 }, z));
     return out;
   }
   function load() {
@@ -103,13 +117,22 @@
   function save() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      try {
+      const write = () => {
         localStorage.setItem(STORE, JSON.stringify(P));
         let total = 0;
         const a = {};
-        for (const [k, v] of assets) { total += v.length; if (total < 3e6) a[k] = toB64(v); }
+        for (const x of P.assets) {
+          const v = assets.get(x.path);
+          if (!v) continue;
+          total += v.length;
+          if (total < 3e6) a[x.path] = toB64(v);
+        }
         localStorage.setItem(STORE_ASSETS, JSON.stringify(a));
-      } catch (e) { /* full or blocked: the Save project button still works */ }
+      };
+      try { write(); } catch (e) {
+        // storage full: drop the cached loot table and try again
+        try { localStorage.removeItem(STORE_TYPES); write(); } catch (e2) { /* the Save button still works */ }
+      }
     }, 300);
   }
   function toB64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
@@ -129,8 +152,123 @@
     built = null;
     Object.assign(ui, { item: 0, ov: 0, rec: 0, sec: 'mod' });
     setDoc(path || null, false);
+    resetHistory();
     renderAll();
     toast('Opened ' + (fileName(path) || 'project'));
+  }
+
+  // ------------------------------------------------------------ undo / redo
+  // Snapshots of the project (without file bytes, which stay in `assets`).
+  const hist = { stack: [], i: -1, timer: 0, size: 0 };
+  function resetHistory() {
+    clearTimeout(hist.timer);
+    hist.stack = [JSON.stringify(P)];
+    hist.i = 0;
+    hist.size = hist.stack[0].length;
+    updateUndo();
+  }
+  function record() {
+    clearTimeout(hist.timer);
+    hist.timer = 0;
+    const snap = JSON.stringify(P);
+    if (snap === hist.stack[hist.i]) return;
+    hist.stack.length = hist.i + 1;
+    hist.stack.push(snap);
+    hist.size = hist.stack.reduce((n, x) => n + x.length, 0);
+    while (hist.stack.length > 2 && (hist.stack.length > 150 || hist.size > 3e7)) hist.size -= hist.stack.shift().length;
+    hist.i = hist.stack.length - 1;
+    updateUndo();
+  }
+  function recordSoon() { clearTimeout(hist.timer); hist.timer = setTimeout(record, 500); }
+  function undo() {
+    record();
+    if (hist.i <= 0) return toast('Nothing to undo');
+    hist.i--;
+    restore('Undone');
+  }
+  function redo() {
+    record();
+    if (hist.i >= hist.stack.length - 1) return toast('Nothing to redo');
+    hist.i++;
+    restore('Redone');
+  }
+  function restore(msg) {
+    P = JSON.parse(hist.stack[hist.i]);
+    renderNav();
+    renderEditor();
+    if (!doc.dirty) setDoc(undefined, true);
+    changed(true);
+    updateUndo();
+    toast(msg);
+  }
+  function updateUndo() {
+    const u = $('#undoBtn'), r = $('#redoBtn');
+    if (u) u.disabled = hist.i <= 0;
+    if (r) r.disabled = hist.i >= hist.stack.length - 1;
+  }
+  const textField = (el) => !!el && (el.tagName === 'TEXTAREA' ||
+    (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'file'].includes(el.type)));
+
+  // ------------------------------------------------------------ loot table (types.xml)
+  function setLootDb(text, file, fromCache) {
+    const list = G.parseTypes(text);
+    if (!list.length) throw new Error('No loot entries (<type name=...>) found in that file.');
+    lootDb = { file, list, map: new Map(list.map((e) => [e.name, e])) };
+    known = new Set([...C.CLASS_NAMES, ...list.map((e) => e.name)].map((n) => n.toLowerCase()));
+    if (!fromCache) {
+      try { localStorage.removeItem(STORE_TYPES); if (text.length < 1.5e6) localStorage.setItem(STORE_TYPES, JSON.stringify({ file, text })); } catch (e) { /* too big to cache */ }
+    }
+    classKey = '';
+  }
+  function loadCachedTypes() {
+    try {
+      const c = JSON.parse(localStorage.getItem(STORE_TYPES) || 'null');
+      if (c && c.text) setLootDb(c.text, c.file, true);
+    } catch (e) { /* no cache */ }
+  }
+  const lootUi = { q: '', cat: '', usage: '', changed: false, page: 0 };
+  const LOOT_PAGE = 60;
+  const lootGet = (name) => P.loot[name] || (lootDb && lootDb.map.get(name)) || {};
+  function lootRows() {
+    const names = new Set(lootDb ? lootDb.list.map((e) => e.name) : []);
+    Object.keys(P.loot).forEach((n) => names.add(n));
+    const q = lootUi.q.trim().toLowerCase();
+    return [...names].filter((n) => {
+      if (lootUi.changed && !P.loot[n]) return false;
+      if (q && !n.toLowerCase().includes(q)) return false;
+      const e = lootGet(n);
+      if (lootUi.cat && e.category !== lootUi.cat) return false;
+      if (lootUi.usage && !(e.usage || []).includes(lootUi.usage)) return false;
+      return true;
+    }).sort((a, b) => a.localeCompare(b));
+  }
+  // starts a change from the server's own values
+  function lootEntry(name) {
+    if (!P.loot[name]) {
+      const base = lootDb && lootDb.map.get(name);
+      if (!base) return null;
+      const copy = JSON.parse(JSON.stringify(base));
+      delete copy.name;
+      P.loot[name] = copy;
+    }
+    return P.loot[name];
+  }
+  function lootEdit(name, f, value) {
+    const e = lootEntry(name);
+    if (!e) return;
+    if (f === 'usage' || f === 'value') e[f] = value.split(',').map((x) => x.trim()).filter(Boolean);
+    else e[f] = value === '' ? '' : Number(value);
+  }
+
+  // class names for autocomplete: your items, then the loaded loot table (or a built-in list)
+  let classKey = '';
+  function updateClassList() {
+    const own = P.items.map((i) => i.cls).filter(Boolean);
+    const key = own.join(' ') + '|' + (lootDb ? lootDb.list.length : 0);
+    if (key === classKey) return;
+    classKey = key;
+    const all = [...new Set([...own, ...(lootDb ? lootDb.list.map((e) => e.name) : []), ...C.CLASS_NAMES])].sort((a, b) => a.localeCompare(b));
+    $('#classList').innerHTML = all.map((n) => `<option value="${esc(n)}">`).join('');
   }
 
   // ------------------------------------------------------------ paths
@@ -161,12 +299,18 @@
     return `<div class="chips">${options.map((v) => `<label><input type="checkbox" data-k="${key}" data-t="set" data-v="${esc(v)}" ${(arr || []).includes(v) ? 'checked' : ''}>${esc(v)}</label>`).join('')}</div>`;
   }
   function linesArea(label, key, arr, o = {}) {
-    return `<label class="field wide"><span>${label}</span><textarea data-k="${key}" data-t="lines" ${o.mono ? 'class="mono" style="min-height:150px"' : ''} placeholder="${esc(o.ph || '')}" spellcheck="false">${esc((arr || []).join('\n'))}</textarea>${o.hint ? `<small class="hint">${o.hint}</small>` : ''}</label>`;
+    return `<label class="field ${o.half ? '' : 'wide'}"><span>${label}</span><textarea data-k="${key}" data-t="lines" ${o.mono ? 'class="mono" style="min-height:150px"' : ''} placeholder="${esc(o.ph || '')}" spellcheck="false">${esc((arr || []).join('\n'))}</textarea>${o.hint ? `<small class="hint">${o.hint}</small>` : ''}</label>`;
   }
   const head = (title, text) => `<header><h1>${title}</h1>${text ? `<p>${text}</p>` : ''}</header>`;
   const empty = (title, text, btn) => `<div class="empty"><b>${title}</b><p>${text}</p>${btn}</div>`;
 
+  const filled = (a) => (a || []).filter((x) => String(x).trim());
   function spawnEd(prefix, s, title) {
+    const withHtml = `<details ${filled(s.attach).length || filled(s.cargo).length ? 'open' : ''} style="margin-top:12px"><summary>Spawns with attachments or things inside (cfgspawnabletypes.xml)</summary>
+      <div class="grid two" style="margin-top:8px">
+        ${linesArea('Attached', prefix + '.attach', s.attach, { half: 1, ph: 'Mag_AKM_30Rnd, 50\nAK_WoodBttstck', hint: 'One per line. Add a chance in %: <code>ClassName, 50</code>. No number = always.' })}
+        ${linesArea('In its cargo', prefix + '.cargo', s.cargo, { half: 1, ph: 'BandageDressing, 30\nApple, 20' })}
+      </div></details>`;
     return `<div class="card"><h3>Loot spawns (types.xml)</h3>
       ${chk(prefix + '.enabled', s.enabled, title || 'Spawn as loot on the map', 'Writes an entry in server/types.xml. Instructions to add it to your server are in README.txt.', true)}
       ${s.enabled ? `<div class="grid">
@@ -181,6 +325,7 @@
       </div>
       <p class="hint" style="margin-top:12px">Where it spawns</p>${chips(prefix + '.usage', s.usage, C.USAGES)}
       <p class="hint" style="margin-top:12px">Map tier (Tier1 = coast, Tier4 = far north-west). None ticked = any tier.</p>${chips(prefix + '.value', s.value, C.VALUES)}` : ''}
+      ${withHtml}
     </div>`;
   }
 
@@ -189,9 +334,15 @@
     ['mod', 'Mod details', () => ''],
     ['items', 'New items', () => P.items.length],
     ['tweaks', 'Change vanilla', () => P.overrides.length],
+    ['loot', 'Loot editor', () => Object.keys(P.loot).length || ''],
     ['crafting', 'Crafting', () => P.recipes.length],
     ['loadout', 'Spawn loadout', () => (P.loadout.enabled ? 'on' : '')],
-    ['gameplay', 'Gameplay & server', () => { const f = P.features; const n = [f.noStamina, f.noVitals, f.killfeed, f.weather !== 'dynamic', f.welcome.enabled, f.broadcast.enabled].filter(Boolean).length; return n || ''; }],
+    ['gameplay', 'Gameplay', () => {
+      const f = P.features;
+      return [f.noStamina, f.noVitals, f.killfeed, f.joinLeave, f.baseNoDamage, f.tentsNoDamage, f.weather !== 'dynamic', f.time.mode !== 'normal',
+        f.restart.enabled, f.zones.enabled, f.welcome.enabled, f.broadcast.enabled].filter(Boolean).length || '';
+    }],
+    ['server', 'Server settings', () => G.SERVER_SETTINGS.filter(([k, t]) => G.cfgValue(t, P.server[k]) != null).length || ''],
     ['world', 'World objects', () => P.objects.length],
     ['scripts', 'Custom code', () => ['game', 'world', 'mission'].filter((k) => P.scripts[k].trim()).length || ''],
     ['assets', 'Files & textures', () => P.assets.length],
@@ -210,10 +361,12 @@
     </div></div>
     <div class="card"><h3>What do you want your mod to do?</h3><div class="grid two">
       ${[['items', 'Add new items', 'Clothing, backpacks, weapons, food, tools and containers with your own names, stats and textures.'],
-        ['tweaks', 'Change vanilla items', 'Stack sizes, weights, cargo sizes or how much of something spawns.'],
+        ['tweaks', 'Change vanilla items', 'Stack sizes, weights, cargo sizes, or guns that spawn with a magazine.'],
+        ['loot', 'Change loot spawns', 'Load your server\'s types.xml and change how much of anything spawns, in bulk.'],
         ['crafting', 'Add crafting recipes', 'Combine two items to make something new.'],
-        ['loadout', 'Spawn loadout', 'Choose exactly what fresh spawns start with.'],
-        ['gameplay', 'Gameplay & server', 'Unlimited stamina, no hunger, kill feed, welcome messages, locked weather.'],
+        ['loadout', 'Spawn loadout', 'What fresh spawns start with, and where they spawn.'],
+        ['gameplay', 'Gameplay', 'Safe zones, kill feed, raid protection, restart warnings, unlimited stamina, locked time and weather.'],
+        ['server', 'Server settings', 'Server name, slots, first person only, day and night speed (serverDZ.cfg).'],
         ['world', 'Build on the map', 'Place buildings, walls and props. Paste from DayZ Editor.'],
         ['scripts', 'Anything else', 'Write your own Enforce Script with ready-made starting points.']]
         .map(([s, t, d]) => `<button class="it" data-act="go" data-v="${s}" style="text-align:left"><b>${t}</b><br><small class="hint">${d}</small></button>`).join('')}
@@ -222,14 +375,17 @@
       <p class="hint">Addons your mod loads after (worked out from your items): <code>${esc(G.requiredAddons(P).join(', '))}</code></p>
       <div class="grid two">${fld('Extra required addons', 'meta.extraAddons', P.meta.extraAddons, { ph: 'e.g. DZ_Vehicles_Wheeled, CF', hint: 'Other mods or vanilla addons yours depends on, comma separated.' })}</div>
     </div>
-    ${DESKTOP ? '<div class="card"><h3>Recent projects</h3><div id="recent" class="list" style="position:static;max-height:none"></div></div>' : ''}`;
+    ${DESKTOP ? `<div class="card"><h3>Recent projects</h3><div id="recent" class="list" style="position:static;max-height:none"></div>
+      ${associated ? '' : '<div class="row" style="margin-top:12px"><button class="small" data-act="associate">Open .dzmod files with DayZ Mod Maker</button><small class="hint">Then double-click a project file to open it here.</small></div>'}</div>` : ''}`;
 
   function baseSelect(it, i) {
     const groups = {};
     C.BASES.forEach((b) => { (groups[b.group] = groups[b.group] || []).push(b); });
     const opts = Object.entries(groups).map(([g, bs]) => `<optgroup label="${esc(g)}">${bs.map((b) => `<option value="${b.base}" ${!it.custom && it.base === b.base ? 'selected' : ''}>${esc(b.label)} (${b.base})</option>`).join('')}</optgroup>`).join('');
-    return `<label class="field wide"><span>Based on</span><select data-on="base" data-i="${i}">${opts}<option value="__custom" ${it.custom ? 'selected' : ''}>Other vanilla or modded class (type it)…</option></select>
-      <small class="hint">Your item copies the model and behaviour of this item, then you change what you want.</small></label>`;
+    return `<div class="field wide"><span>Based on</span>
+      <input type="search" data-on="basefilter" placeholder="Search ${C.BASES.length} items: jacket, AKM, beans… (Enter picks the first)" aria-label="Search base items" spellcheck="false">
+      <select data-on="base" data-i="${i}" aria-label="Based on">${opts}<option value="__custom" ${it.custom ? 'selected' : ''}>Other vanilla or modded class (type it)…</option></select>
+      <small class="hint">Your item copies the model and behaviour of this item, then you change what you want.</small></div>`;
   }
 
   R.items = () => {
@@ -241,7 +397,7 @@
     return h + `<div class="split"><div class="list" id="list">${itemList()}</div><div>
       <div class="card"><h3>Basics</h3><div class="grid two">
         ${baseSelect(it, i)}
-        ${it.custom ? `${fld('Base class', k + '.base', it.base, { ph: 'e.g. Raincoat_ColorBase', rl: 1 })}
+        ${it.custom ? `${fld('Base class', k + '.base', it.base, { ph: 'e.g. Raincoat_ColorBase', rl: 1, list: 'classList' })}
           ${sel('Config section', k + '.section', it.section, C.SECTIONS, { hint: 'Weapons use CfgWeapons, magazines/ammo CfgMagazines, everything else CfgVehicles.' })}
           ${fld('Comes from addon', k + '.addon', it.addon, { ph: 'e.g. DZ_Characters_Tops', hint: 'The CfgPatches name of the vanilla/mod addon that defines the base class.' })}
           ${sel('Kind of item', k + '.kind', it.kind, C.KINDS, { rr: 1 })}` : ''}
@@ -264,13 +420,28 @@
         ${fld('Water (ml)', k + '.nutrition.water', it.nutrition.water, { num: 1 })}
         ${fld('Stomach fill', k + '.nutrition.fullness', it.nutrition.fullness, { num: 1, hint: 'Higher fills you up faster' })}
         ${fld('Toxicity', k + '.nutrition.toxicity', it.nutrition.toxicity, { num: 1, hint: '0 = safe' })}
-      </div></div>` : ''}
+      </div></div>
+      <div class="card"><h3>Effects when eaten or drunk</h3><p class="hint">Scaled by how much is eaten: the whole item gives the full amount. Negative numbers hurt.</p><div class="grid">
+        ${fld('Health', k + '.effects.health', it.effects.health, { num: 1, hint: 'Players have 100' })}
+        ${fld('Blood (ml)', k + '.effects.blood', it.effects.blood, { num: 1, hint: 'Players have 5000' })}
+        ${fld('Shock', k + '.effects.shock', it.effects.shock, { num: 1, hint: 'Positive = less shock' })}
+      </div>
+      ${chk(k + '.effects.cure', it.effects.cure, 'Cures sickness', 'Removes every disease and infection (cholera, salmonella, flu, wound infection…).')}
+      ${chk(k + '.effects.bleeding', it.effects.bleeding, 'Stops bleeding')}</div>` : ''}
       <div class="card"><h3>Textures</h3>
         <p class="hint">One box per texture slot of the base model. Upload .paa files on <b>Files &amp; textures</b> and pick them here. Vanilla textures work too, like <code>dz\\characters\\tops\\data\\hoodie_black_co.paa</code>.</p>
         <div class="grid two">${(it.textures || []).map((t, n) => fld('Slot ' + (n + 1), `${k}.textures.${n}`, t, { list: 'assetList', ph: 'data/my_texture_co.paa' })).join('')}</div>
         <div class="row" style="margin-top:10px"><button class="small" data-act="tex-add">Add slot</button><button class="small" data-act="tex-del" ${!(it.textures || []).length ? 'disabled' : ''}>Remove slot</button><button class="small" data-act="tex-fill">Copy slot 1 to all</button></div>
       </div>
       ${spawnEd(k + '.spawn', it.spawn)}
+      <div class="card"><h3>Colour variants</h3>
+        <p class="hint">Makes a copy of this item for each colour, with its own class name, name and texture. Put <code>{color}</code> in the texture path where the colour goes.</p>
+        <div class="grid two">
+          <label class="field"><span>Colours, comma separated</span><input id="varNames" placeholder="Black, Green, Tan" spellcheck="false"></label>
+          <label class="field"><span>Texture path (all slots)</span><input id="varTex" list="assetList" placeholder="data/hoodie_{color}_co.paa" spellcheck="false"></label>
+        </div>
+        <div class="row" style="margin-top:10px"><button data-act="variants">Make variants</button><small class="hint">Creates ${esc(it.cls || 'Item')}_Black, ${esc(it.cls || 'Item')}_Green…</small></div>
+      </div>
       <div class="card"><h3>Extra config lines</h3>
         ${fld('Anything else for this class (raw config.cpp)', k + '.extra', it.extra, { area: 1, mono: 1, wide: 1, ph: 'repairableWithKits[] = {5, 2};\nrepairCosts[] = {30, 25};\ninventorySlot[] = {"Body"};' })}
       </div>
@@ -290,7 +461,7 @@
     const quick = [['Stack size', 'varQuantityMax = 20;'], ['Weight', 'weight = 500;'], ['Cargo space', 'itemsCargoSize[] = {6, 6};'], ['Inventory size', 'itemSize[] = {2, 2};'], ['Can\'t be spawned (scope 1)', 'scope = 1;']];
     return h + `<div class="split"><div class="list" id="list">${ovList()}</div><div>
       <div class="card"><h3>Which item</h3><div class="grid two">
-        ${fld('Vanilla class name', k + '.cls', o.cls, { rl: 1, ph: 'e.g. Rag, Hatchet, AKM' })}
+        ${fld('Vanilla class name', k + '.cls', o.cls, { rl: 1, ph: 'e.g. Rag, Hatchet, AKM', list: 'classList' })}
         ${sel('Config section', k + '.section', o.section, C.SECTIONS)}
       </div></div>
       <div class="card"><h3>Change its config (optional)</h3>
@@ -303,6 +474,7 @@
         <div class="row" style="margin-top:8px">${quick.map(([l, v]) => `<button class="small" data-act="ins-prop" data-v="${esc(v)}">+ ${l}</button>`).join('')}</div>
       </div>
       ${spawnEd(k + '.spawn', o.spawn, 'Change its loot spawns')}
+      <p class="hint">Tip: the <b>Loot editor</b> changes loot spawns for many vanilla items at once.</p>
       <div class="row"><button class="danger" data-act="del-ov">Remove this change</button></div>
     </div></div>`;
   };
@@ -327,7 +499,7 @@
       </div></div>
       ${ing(0)}${ing(1)}
       <div class="card"><h3>Result</h3><div class="grid">
-        ${fld('Result class name', k + '.result', r.result, { rl: 1, ph: 'Torch', hint: 'Can be one of your own new items.' })}
+        ${fld('Result class name', k + '.result', r.result, { rl: 1, ph: 'Torch', hint: 'Can be one of your own new items.', list: 'classList' })}
         ${fld('How many', k + '.count', r.count, { num: 1 })}
         ${fld('Crafting time (seconds)', k + '.seconds', r.seconds, { num: 1 })}
       </div>${chk(k + '.instant', r.instant, 'Instant (no crafting animation)')}<p class="hint">Results are placed on the ground next to the player.</p></div>
@@ -343,25 +515,58 @@
     return head('Spawn loadout', 'What fresh spawns start with. Works with any mission\'s init.c, because it runs after the mission\'s own starting gear.') +
       `<div class="card">${chk('loadout.enabled', lo.enabled, 'Give fresh spawns a custom loadout', '', true)}
       ${lo.enabled ? `${chk('loadout.clear', lo.clear, 'Remove the default spawn clothes first', 'Otherwise your items are added to what they already have.')}
+      ${chk('loadout.fullStats', lo.fullStats, 'Start fed and hydrated', 'Fresh spawns begin with full food and water.')}
       <div class="grid two">
         ${linesArea('Items, one per line', 'loadout.items', lo.items, { mono: 1, ph: 'TShirt_Black\nJeans_Blue\nMountainBag_Green: BandageDressing, Apple', hint: 'To put things inside or on an item: <code>Item: Thing1, Thing2</code>. Clothes are worn automatically when the slot is free.' })}
-        ${fld('In hands', 'loadout.hands', lo.hands, { wide: 1, ph: 'M4A1: Mag_STANAG_30Rnd, M4_OEBttstck, M4_PlasticHndgrd', hint: 'Weapon or item to hold, with attachments after a colon.' })}
+        <div class="field wide"><span>Add an item</span><div class="row"><input id="loAdd" list="classList" placeholder="Start typing a class name, then Enter" spellcheck="false" style="flex:1"><button class="small" data-act="lo-add">Add</button></div></div>
+        ${fld('In hands', 'loadout.hands', lo.hands, { wide: 1, list: 'classList', ph: 'M4A1: Mag_STANAG_30Rnd, M4_OEBttstck, M4_PlasticHndgrd', hint: 'Weapon or item to hold, with attachments after a colon.' })}
       </div>
       <p class="hint" style="margin-top:10px">Presets:</p><div class="row">${Object.keys(C.LOADOUT_PRESETS).map((n) => `<button class="small" data-act="preset" data-v="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}
-      </div>`;
+      </div>
+      ${lo.enabled ? `<div class="card"><h3>Spawn points</h3>
+        ${linesArea('Where fresh spawns appear, one per line', 'loadout.points', lo.points, { mono: 1, ph: '11800 12400\n6500 2500', hint: 'Map coordinates <code>x z</code> (or <code>x y z</code> copied from an admin tool or iZurvive). Each new player gets one at random, placed on the ground. Leave empty for the map\'s normal spawns.' })}
+      </div>` : ''}`;
   };
 
   R.gameplay = () => {
-    const f = P.features;
-    return head('Gameplay & server', 'Common server tweaks, ready to switch on.') +
-      `<div class="card"><h3>Player</h3>
+    const f = P.features, z = f.zones, rs = f.restart;
+    return head('Gameplay', 'Common server features, ready to switch on. For serverDZ.cfg settings (name, slots, day length) see <b>Server settings</b>.') +
+      `<div class="card"><h3>Players</h3>
         ${chk('features.noStamina', f.noStamina, 'Unlimited stamina', 'Sprint forever. Players need the mod too (client + server).')}
         ${chk('features.noVitals', f.noVitals, 'No hunger or thirst', 'Food and water stay full.')}
-        ${chk('features.killfeed', f.killfeed, 'Kill feed', 'Tells everyone who killed who, and from how far.')}
+        ${chk('features.killfeed', f.killfeed, 'Kill feed', 'Tells everyone who killed who, with what weapon and from how far.')}
+        ${chk('features.joinLeave', f.joinLeave, 'Join and leave messages', 'Tells everyone when a player connects or leaves.')}
       </div>
-      <div class="card"><h3>Weather</h3><div class="grid two">
+      <div class="card"><h3>Safe zones</h3>
+        ${chk('features.zones.enabled', z.enabled, 'Add safe zones', 'Round areas such as a trader or a spawn town. Checked every 2 seconds.', true)}
+        ${z.enabled ? `${chk('features.zones.god', z.god, 'Players can\'t be hurt inside')}
+          ${chk('features.zones.message', z.message, 'Tell players when they enter or leave')}
+          ${chk('features.zones.clearAI', z.clearAI, 'Remove infected and animals inside', 'Checked every 10 seconds.')}
+          ${z.list.length ? `<div class="scroll"><table><thead><tr><th>Name</th><th>Centre (x z)</th><th>Radius (m)</th><th></th></tr></thead><tbody>
+            ${z.list.map((x, n) => `<tr><td><input data-k="features.zones.list.${n}.name" value="${esc(x.name)}" aria-label="Zone name" placeholder="Green Mountain trader"></td>
+              <td><input data-k="features.zones.list.${n}.pos" value="${esc(x.pos)}" aria-label="Centre" placeholder="3700 6000" spellcheck="false"></td>
+              <td style="width:120px"><input type="number" step="any" data-k="features.zones.list.${n}.radius" value="${esc(x.radius)}" aria-label="Radius"></td>
+              <td style="width:50px"><button class="small danger" data-act="del-zone" data-v="${n}" aria-label="Remove zone">✕</button></td></tr>`).join('')}
+          </tbody></table></div>` : ''}
+          <div class="row" style="margin-top:10px"><button data-act="add-zone">+ Add zone</button></div>
+          <p class="hint" style="margin-top:8px">Positions are map coordinates (x and z) from iZurvive or an admin tool.</p>` : ''}
+      </div>
+      <div class="card"><h3>Bases</h3>
+        ${chk('features.baseNoDamage', f.baseNoDamage, 'Walls, gates and watchtowers can\'t be destroyed', 'No raiding by force. Players can still dismantle their own builds.')}
+        ${chk('features.tentsNoDamage', f.tentsNoDamage, 'Tents can\'t be destroyed')}
+      </div>
+      <div class="card"><h3>Time and weather</h3><div class="grid two">
         ${sel('Weather', 'features.weather', f.weather, [['dynamic', 'Normal (changes over time)'], ['clear', 'Always clear and sunny'], ['overcast', 'Always cloudy, no rain'], ['rain', 'Always raining'], ['fog', 'Always foggy']])}
-      </div><p class="hint">Newer servers may also have a weather.json in the mission folder. If the weather still changes, remove or edit that file.</p></div>
+        ${sel('Time of day', 'features.time.mode', f.time.mode, [['normal', 'Normal day and night'], ['fixed', 'Always the same time']], { rr: 1 })}
+        ${f.time.mode === 'fixed' ? fld('Hour (0-23)', 'features.time.hour', f.time.hour, { num: 1, hint: '12 = midday. The clock is set back every 10 minutes.' }) : ''}
+      </div><p class="hint" style="margin-top:8px">Newer servers may also have a weather.json in the mission folder. If the weather still changes, remove or edit that file.</p></div>
+      <div class="card"><h3>Restart warnings</h3>
+        ${chk('features.restart.enabled', rs.enabled, 'Warn everyone before a restart', 'Counted from when the server starts. Your host or restart tool still does the restart itself.', true)}
+        ${rs.enabled ? `<div class="grid two">
+          ${fld('Server restarts every (hours)', 'features.restart.hours', rs.hours, { num: 1 })}
+          ${fld('Warn this many minutes before', 'features.restart.warnings', rs.warnings, { ph: '30, 15, 5, 1' })}
+        </div>` : ''}
+      </div>
       <div class="card"><h3>Welcome message</h3>
         ${chk('features.welcome.enabled', f.welcome.enabled, 'Show a message when a player joins', '', true)}
         ${f.welcome.enabled ? `<div class="grid two">
@@ -378,6 +583,96 @@
           ${linesArea('Messages, one per line', 'features.broadcast.messages', f.broadcast.messages, { ph: 'Join our Discord: discord.gg/yourcode\nNo KOS in safe zones.' })}
         </div>` : ''}
       </div>`;
+  };
+
+  R.loot = () => {
+    const h = head('Loot editor', 'Change how much of anything spawns, where, and for how long. Load your server\'s types.xml, change what you want, and only the items you change are written to your mod\'s types.xml (it overrides the server\'s own entries).');
+    const n = Object.keys(P.loot).length;
+    const loadBtns = DESKTOP
+      ? `<button data-act="loot-server" ${paths && paths.server.ok ? '' : 'disabled title="Set your DayZ Server folder on Test in DayZ first"'}>${lootDb ? 'Reload' : 'Load'} from my server</button><button data-act="loot-pick">Open a types.xml…</button>`
+      : '<button data-act="loot-pick">Open types.xml…</button>';
+    const filesBtn = `<button class="small ghost" data-act="loot-files">${ui.lootFiles ? 'Hide' : 'Show'} your mod's files</button>`;
+    const src = lootDb
+      ? `<p class="hint">${lootDb.list.length} item${lootDb.list.length === 1 ? '' : 's'} from <code>${esc(lootDb.file)}</code>. ${n} changed.</p>`
+      : `<p class="hint">Load a types.xml to see every lootable item. ${DESKTOP ? 'It\'s in your server\'s <code>mpmissions\\&lt;mission&gt;\\db</code> folder.' : 'Find it in your server\'s <code>mpmissions/&lt;mission&gt;/db</code> folder.'}${n ? ` Your project already changes ${n} item${n > 1 ? 's' : ''}:` : ''}</p>`;
+    if (!lootDb && !n) return h + `<div class="card wide"><h3>Loot table</h3>${src}<div class="row">${loadBtns}</div></div>`;
+    const cats = [...new Set([...C.CATEGORIES, ...(lootDb ? lootDb.list.map((e) => e.category).filter(Boolean) : [])])].sort();
+    return h + `<div class="card wide"><h3>Loot table</h3>${src}<div class="row">${loadBtns}${filesBtn}</div>
+      <div class="row" style="margin:14px 0 6px">
+        <input type="search" data-on="lootq" value="${esc(lootUi.q)}" placeholder="Search class names" aria-label="Search class names" spellcheck="false" style="flex:1;min-width:180px">
+        <select data-on="lootcat" aria-label="Category" style="width:auto"><option value="">All categories</option>${cats.map((c) => `<option ${c === lootUi.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+        <select data-on="lootusage" aria-label="Where it spawns" style="width:auto"><option value="">Anywhere</option>${C.USAGES.map((u) => `<option ${u === lootUi.usage ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select>
+        <label class="check" style="padding:0"><input type="checkbox" data-on="lootchanged" ${lootUi.changed ? 'checked' : ''}><span>Only changed</span></label>
+      </div>
+      <div id="lootTable">${lootTable()}</div></div>
+      <div class="card wide"><h3>Change everything listed</h3>
+        <p class="hint">Applies to the <b id="lootCount">${lootRows().length}</b> items that match your search and filters. Undo with Ctrl+Z.</p>
+        <div class="row end">
+          <label class="field" style="width:150px"><span>Multiply amount by</span><input id="bulkMul" type="number" step="any" value="2"></label><button data-act="loot-mul">Apply</button>
+          <label class="field" style="width:170px;margin-left:12px"><span>Lifetime (seconds)</span><input id="bulkLife" type="number" step="1" value="3600"></label><button data-act="loot-life">Set</button>
+        </div>
+        <div class="row" style="margin-top:12px"><button data-act="loot-off">Stop them spawning</button><button class="danger" data-act="loot-reset-all">Undo my changes to them</button></div>
+      </div>`;
+  };
+  function lootResetBtn(name) { return P.loot[name] ? `<button class="small ghost" data-act="loot-reset" data-v="${esc(name)}" title="Back to the server's value">Reset</button>` : ''; }
+  function lootTable() {
+    const rows = lootRows();
+    const pages = Math.max(1, Math.ceil(rows.length / LOOT_PAGE));
+    lootUi.page = Math.max(0, Math.min(lootUi.page, pages - 1));
+    const show = rows.slice(lootUi.page * LOOT_PAGE, (lootUi.page + 1) * LOOT_PAGE);
+    const input = (name, f, v, orig, type) => {
+      const was = orig == null ? null : Array.isArray(orig) ? orig.join(', ') : orig;
+      const now = Array.isArray(v) ? v.join(', ') : v;
+      const diff = was != null && String(was) !== String(now);
+      return `<input ${type === 'num' ? 'type="number" step="1"' : 'spellcheck="false"'} data-loot="${esc(name)}" data-f="${f}" value="${esc(now ?? '')}" aria-label="${f} of ${esc(name)}" class="${diff ? 'chg' : ''}" ${diff ? `title="Server's value: ${esc(was)}"` : ''}>`;
+    };
+    const pager = pages > 1 ? `<div class="row" style="margin-top:10px"><button class="small" data-act="loot-page" data-v="${lootUi.page - 1}" ${lootUi.page ? '' : 'disabled'}>← Previous</button>
+      <span class="hint">Page ${lootUi.page + 1} of ${pages}</span><button class="small" data-act="loot-page" data-v="${lootUi.page + 1}" ${lootUi.page < pages - 1 ? '' : 'disabled'}>Next →</button></div>` : '';
+    if (!rows.length) return '<p class="hint">Nothing matches.</p>';
+    return `<div class="scroll"><table class="loot"><thead><tr><th>Class name</th><th title="How many the server keeps on the map">Amount</th><th title="Respawn when fewer than this">Min</th>
+      <th title="Seconds it stays on the ground">Lifetime (s)</th><th title="Seconds before it can respawn">Restock (s)</th><th>Where</th><th>Tier</th><th></th></tr></thead><tbody>
+      ${show.map((name) => {
+        const e = lootGet(name), v = lootDb && lootDb.map.get(name), ch = !!P.loot[name];
+        const o = (f) => (ch && v ? v[f] : null);
+        return `<tr class="${ch ? 'changed' : ''}"><td><b>${esc(name)}</b><small class="hint">${esc(e.category || '')}${!v && lootDb ? ' · not in the loaded file' : ''}</small></td>
+          ${['nominal', 'min', 'lifetime', 'restock'].map((f) => `<td>${input(name, f, e[f], o(f), 'num')}</td>`).join('')}
+          <td>${input(name, 'usage', e.usage || [], o('usage'), 'txt')}</td><td>${input(name, 'value', e.value || [], o('value'), 'txt')}</td>
+          <td class="rb">${lootResetBtn(name)}</td></tr>`;
+      }).join('')}
+    </tbody></table></div>
+    <p class="hint" style="margin-top:6px">${rows.length} item${rows.length === 1 ? '' : 's'}. Where and Tier are comma separated, e.g. <code>Town, Village</code>.</p>${pager}`;
+  }
+  function refreshLoot() {
+    const t = $('#lootTable');
+    if (t) t.innerHTML = lootTable();
+    const c = $('#lootCount');
+    if (c) c.textContent = lootRows().length;
+  }
+  async function lootBulk(label, fn) {
+    const rows = lootRows();
+    if (!rows.length) return toast('Nothing listed');
+    if (rows.length > 100 && !(await ask(`${label} for ${rows.length} items?`))) return;
+    const n = rows.filter((name) => fn(name) !== false).length;
+    refreshLoot(); renderNav(); touch(); changed();
+    toast(`${label}: ${n} item${n === 1 ? '' : 's'} changed`);
+  }
+
+  R.server = () => {
+    const s = P.server, ok = paths && paths.server.ok;
+    const fields = G.SERVER_SETTINGS.map(([k, t, label]) => (t === 'bool'
+      ? sel(label, 'server.' + k, s[k] ?? '', [['', 'Don\'t change'], ['1', 'Yes'], ['0', 'No']], { hint: `<code>${k}</code>` })
+      : fld(label, 'server.' + k, s[k] ?? '', { num: t !== 'text', hint: `<code>${k}</code>` }))).join('');
+    return head('Server settings', 'Settings from your server\'s serverDZ.cfg. Fill in the ones you want to change and leave the rest empty.') +
+      `<div class="card"><h3>serverDZ.cfg</h3><div class="grid two">${fields}</div>
+        <p class="hint" style="margin-top:12px">They're written to <code>server/serverDZ_settings.cfg</code> in your build${DESKTOP ? ', or straight into your server with the button below (a backup is made first)' : ': copy the lines into your server\'s serverDZ.cfg'}. Passwords are saved in your project file, so don't share a project with real passwords in it.</p>
+        <div class="row">${DESKTOP ? `<button data-act="cfg-load" ${ok ? '' : 'disabled'}>Load from my server</button><button class="primary" data-act="cfg-save" ${ok ? '' : 'disabled'}>Save to my server</button>` : ''}<button class="small ghost" data-act="cfg-clear">Clear all</button></div>
+        ${DESKTOP && !ok ? '<p class="hint" style="margin-top:8px">Set your DayZ Server folder on <b>Test in DayZ</b> to load and save directly.</p>' : ''}
+      </div>
+      <div class="card"><h3>Tips</h3><ul class="hint" style="margin:0;padding-left:20px">
+        <li>Day speed <b>4</b> makes a full in-game day last 6 real hours. Night speed multiplies on top, so <b>4</b> and <b>8</b> give short nights.</li>
+        <li>"Keep time across restarts" stops the clock jumping back to the start time after each restart.</li>
+        <li>For always-day, pair <b>Time of day: Always the same time</b> on the Gameplay page with a slow day speed.</li>
+      </ul></div>`;
   };
 
   R.world = () => head('World objects', 'Place buildings, walls, wrecks and props on the map. They spawn every time the server starts.') +
@@ -422,7 +717,7 @@
   }
 
   R.build = () => {
-    const r = G.generate(P, assets);
+    const r = gen();
     const summary = `<p><b>${P.items.length}</b> new items · <b>${P.overrides.length}</b> vanilla changes · <b>${P.recipes.length}</b> recipes · <b>${P.objects.length}</b> world objects · <b>${r.pboFiles.length}</b> files in the PBO</p>
         <p>Start the server with <code>${esc(r.launch)}</code>${r.client ? ' and players load the mod too.' : '. This mod only runs on the server; players don\'t need to download it.'}</p>`;
     if (!DESKTOP) {
@@ -446,9 +741,10 @@
           <button data-act="open-build">Open folder</button>
           <button data-act="sign" ${paths && paths.tools.ok ? '' : 'disabled title="Needs DayZ Tools"'}>Sign for public servers</button>
           <button data-act="export-zip">Export as .zip…</button>
+          <button data-act="publish" ${paths && paths.tools.ok ? '' : 'disabled title="Needs DayZ Tools"'}>Publish to Steam Workshop…</button>
           <button class="primary" data-act="go" data-v="test">Test it in DayZ →</button>
         </div>
-        ${paths && !paths.tools.ok ? '<p class="hint" style="margin-top:8px">Signing needs DayZ Tools (free in Steam → Library → Tools). Set its folder on the <b>Test in DayZ</b> page.</p>' : `<p class="hint" style="margin-top:8px">Signing keeps your private key in <code>${esc(paths ? paths.keys : '')}</code>, outside the mod, so it's never shared. Rebuilding makes the PBO unsigned again: sign after each build you publish.</p>`}
+        ${paths && !paths.tools.ok ? '<p class="hint" style="margin-top:8px">Signing needs DayZ Tools (free in Steam → Library → Tools). Set its folder on the <b>Test in DayZ</b> page.</p>' : `<p class="hint" style="margin-top:8px">Signing keeps your private key in <code>${esc(paths ? paths.keys : '')}</code>, outside the mod, so it's never shared. Rebuilding makes the PBO unsigned again: sign after each build you publish. Publishing opens the DayZ Tools Publisher: point it at the @${esc(r.mod)} folder above.</p>`}
       </div>` : ''}
       <div class="card"><h3>Messages</h3><div id="actionLog">${actionLogHtml()}</div></div>`;
   };
@@ -458,14 +754,34 @@
       <td>${info && info.ok ? `<code>${esc(info.path)}</code>` : '<span class="bad">Not found</span>'}</td>
       <td><button class="small" data-act="choose-path" data-v="${key}">${info && info.ok ? 'Change…' : 'Find…'}</button></td></tr>`;
   }
-  R.test = () => {
-    const r = G.generate(P, assets);
-    const pth = paths || { dayz: {}, server: {}, tools: {}, missions: [] };
-    const isBuilt = built && built.mod === r.mod;
+  function logsHtml() {
     const lg = (title, l) => !l ? `<h4>${title}</h4><p class="hint">No log found yet.</p>` :
       `<h4>${title} <small class="hint">${esc(fileName(l.file))} · ${esc(l.modified)}</small> <button class="small" data-act="open-file" data-v="${esc(l.file)}">Show file</button></h4>
        ${l.problems.length ? `<pre class="log">${esc(l.problems.join('\n'))}</pre>` : '<div class="msg ok">No errors found in this log.</div>'}
        <details><summary>Whole log (end)</summary><pre class="log">${esc(l.tail)}</pre></details>`;
+    return logs ? lg('Game', logs.client) + lg('Server', logs.server) : '';
+  }
+  function quickHtml() {
+    const pth = paths || { dayz: {}, server: {} };
+    const ready = pth.server.ok && pth.dayz.ok && last && !last.errors.length;
+    const status = `<span class="status ${serverRunning ? 'on' : ''}" id="srvStatus">${serverRunning ? '● Server running' : '○ Server stopped'}</span>`;
+    if (!quick) {
+      return `<div class="row"><button class="primary big" data-act="quick" ${ready ? '' : 'disabled'}>▶ Quick test</button>
+        <button data-act="stop-server" ${pth.server.ok ? '' : 'disabled'}>Stop server</button>${status}</div>
+        ${!pth.server.ok || !pth.dayz.ok ? '<p class="hint" style="margin-top:8px">Needs DayZ and DayZ Server (set the folders above).</p>' : ''}`;
+    }
+    if (quick.left != null) {
+      return `<div class="msg ok">The server is loading. DayZ starts in <b>${quick.left}</b> s and joins it.</div>
+        <div class="row"><button class="primary" data-act="quick-join">Start DayZ now</button><button data-act="quick-cancel">Don't start DayZ</button>${status}</div>`;
+    }
+    return `<div class="msg">${esc(quick.step)}</div>`;
+  }
+  function renderQuick() { const b = $('#quickBox'); if (b) b.innerHTML = quickHtml(); }
+
+  R.test = () => {
+    const r = gen();
+    const pth = paths || { dayz: {}, server: {}, tools: {}, missions: [] };
+    const isBuilt = built && built.mod === r.mod;
     return head('Test in DayZ', 'Run your mod on your own PC: install it on a local DayZ Server, start the server, and join it with the game.') +
       `<div class="card"><h3>Your DayZ folders</h3>
         <div class="scroll"><table class="stack"><thead><tr><th>Program</th><th>Folder</th><th></th></tr></thead><tbody>
@@ -478,21 +794,29 @@
           <button data-act="detect">Search Steam again</button>
         </div>
       </div>
-      <div class="card"><h3>Test your mod</h3>
+      <div class="card"><h3>Quick test</h3>
+        <p class="hint">One click: builds, installs on your server${r.client ? ' and in your game' : ''}, sets the server up for local testing, restarts the server, then starts DayZ and joins once the server has had time to load.</p>
+        <div id="quickBox">${quickHtml()}</div>
+      </div>
+      <div class="card"><h3>Step by step</h3>
         <ol class="steps">
           <li><div><b>Build it</b>${isBuilt ? ` <span class="okt">done at ${esc(built.at)}</span>` : ''}</div><button data-act="build" ${r.errors.length ? 'disabled' : ''}>${isBuilt ? 'Build again' : 'Build mod'}</button></li>
           <li><div><b>Install it on your server</b><br><small class="hint">Copies @${esc(r.mod)}${r.client ? '' : ' (server only)'}, its key if signed${last && last.files.some((f) => f.path === 'server/types.xml') ? ', and your loot settings into the mission' : ''}.</small></div><button data-act="install-server" ${pth.server.ok ? '' : 'disabled'}>Install on server</button></li>
           ${r.client ? `<li><div><b>Copy it to your game</b><br><small class="hint">Players need it too. This copies @${esc(r.mod)} into your DayZ folder.</small></div><button data-act="install-game" ${pth.dayz.ok ? '' : 'disabled'}>Copy to DayZ</button></li>` : ''}
           <li><div><b>Set the server up for local testing</b> <small class="hint">(once)</small><br><small class="hint">Turns off signature checks and BattlEye in serverDZ.cfg so an unsigned test mod and a game started from here can join. A backup is made. Undo it before opening the server to players.</small></div><button data-act="prepare" ${pth.server.ok ? '' : 'disabled'}>Set up</button></li>
-          <li><div><b>Start the server</b><br><small class="hint">Wait until its window says it's ready (a minute or two).</small></div><button data-act="launch-server" ${pth.server.ok ? '' : 'disabled'}>Start server</button></li>
+          <li><div><b>Start the server</b><br><small class="hint">Wait until its window says it's ready (a minute or two). Stop it before starting a new build.</small></div><div class="row"><button data-act="stop-server" ${pth.server.ok ? '' : 'disabled'}>Stop</button><button data-act="launch-server" ${pth.server.ok ? '' : 'disabled'}>Start server</button></div></li>
           <li><div><b>Start DayZ and join</b><br><small class="hint">Steam must be running.</small></div><button class="primary" data-act="launch-game" ${pth.dayz.ok ? '' : 'disabled'}>Play</button></li>
         </ol>
         <div id="actionLog">${actionLogHtml()}</div>
       </div>
       <div class="card"><h3>Logs</h3>
-        <p class="hint">After testing, check here for script errors. Lines mentioning <code>${esc(r.mod)}</code> or errors are listed first.</p>
-        <div class="row"><button data-act="logs">Read newest logs</button></div>
-        ${logs ? lg('Game', logs.client) + lg('Server', logs.server) : ''}
+        <p class="hint">Check here for script errors. Lines mentioning <code>${esc(r.mod)}</code> or errors are listed first.</p>
+        <div class="row"><button data-act="logs">Read newest logs</button><label class="check" style="padding:0"><input type="checkbox" data-on="livelogs" ${liveLogs ? 'checked' : ''}><span>Refresh every 5 seconds</span></label></div>
+        <div id="logBox">${logsHtml()}</div>
+      </div>
+      <div class="card"><h3>Undo server changes</h3>
+        <p class="hint">Puts back the newest backups of serverDZ.cfg and your mission's cfgeconomycore.xml that DayZ Mod Maker made. Run it again to go back further. Your mod folders are left alone.</p>
+        <div class="row"><button data-act="restore-server" ${pth.server.ok ? '' : 'disabled'}>Undo server changes…</button></div>
       </div>`;
   };
 
@@ -506,11 +830,15 @@
   }
   function renderEditor() {
     const y = window.scrollY;
+    document.body.classList.toggle('wide', ui.sec === 'loot' && !ui.lootFiles); // the loot table gets the file preview's space
     editor.innerHTML = R[ui.sec]();
     window.scrollTo(0, y);
     bindDrop();
     if (ui.sec === 'mod' && DESKTOP) renderRecent();
+    // first visit to the Loot editor on the desktop: read the server's types.xml
+    if (ui.sec === 'loot' && DESKTOP && !lootDb && !lootTried && paths && paths.server.ok && paths.mission) { lootTried = true; A['loot-server'](); }
   }
+  let lootTried = false;
   function renderList() {
     const l = $('#list');
     if (!l) return;
@@ -531,7 +859,8 @@
   function changed(now) {
     clearTimeout(genTimer);
     const run = () => {
-      last = G.generate(P, assets);
+      last = gen();
+      updateClassList();
       $('#modLabel').textContent = '@' + last.mod + (doc.path ? ' · ' + fileName(doc.path) : '');
       renderNav();
       renderPreview();
@@ -540,7 +869,7 @@
     };
     if (now) run(); else genTimer = setTimeout(run, 120);
   }
-  function touch() { if (!doc.dirty) setDoc(undefined, true); }
+  function touch() { if (!doc.dirty) setDoc(undefined, true); recordSoon(); }
 
   function previewFiles() {
     const r = last;
@@ -581,7 +910,7 @@
     'tex-add': () => { P.items[ui.item].textures.push(''); renderEditor(); },
     'tex-del': () => { P.items[ui.item].textures.pop(); renderEditor(); },
     'tex-fill': () => { const t = P.items[ui.item].textures; t.fill(t[0] || ''); renderEditor(); },
-    'add-ov': () => { P.overrides.push({ cls: '', parent: '', section: 'CfgVehicles', addon: '', props: '', spawn: Object.assign(C.spawnDefaults('tools'), { enabled: false }) }); ui.ov = P.overrides.length - 1; renderEditor(); },
+    'add-ov': () => { P.overrides.push(newOverride()); ui.ov = P.overrides.length - 1; renderEditor(); },
     'sel-ov': (v) => { ui.ov = +v; renderEditor(); },
     'del-ov': () => { P.overrides.splice(ui.ov, 1); ui.ov = Math.max(0, ui.ov - 1); renderEditor(); },
     'ins-prop': (v) => { const o = P.overrides[ui.ov]; o.props = (o.props.trim() ? o.props.replace(/\s*$/, '\n') : '') + v; renderEditor(); },
@@ -602,7 +931,109 @@
       P.scripts[key] = (P.scripts[key].trim() ? P.scripts[key].replace(/\s*$/, '\n\n') : '') + code;
       renderEditor();
     },
-    'del-asset': (v) => { const a = P.assets.splice(+v, 1)[0]; assets.delete(a.path); renderEditor(); },
+    'del-asset': (v) => { P.assets.splice(+v, 1); renderEditor(); }, // bytes stay in memory so undo can bring the file back
+    variants: () => {
+      const it = P.items[ui.item];
+      const names = $('#varNames').value.split(',').map((x) => x.trim()).filter(Boolean);
+      if (!names.length) { $('#varNames').focus(); return toast('Type at least one colour'); }
+      const tex = $('#varTex').value.trim();
+      const made = [];
+      names.forEach((name) => {
+        const word = name.replace(/[^A-Za-z0-9]+/g, '');
+        if (!word) return;
+        const cls = `${it.cls || 'Item'}_${word[0].toUpperCase()}${word.slice(1)}`;
+        if (P.items.some((x) => x.cls === cls)) return;
+        const c = JSON.parse(JSON.stringify(it));
+        c.cls = cls;
+        c.displayName = `${it.displayName || it.cls} (${name})`;
+        if (tex) c.textures = (c.textures.length ? c.textures : ['']).map(() => tex.replace(/\{colou?r\}/gi, word.toLowerCase()));
+        made.push(c);
+      });
+      if (!made.length) return toast('Those variants already exist');
+      P.items.splice(ui.item + 1, 0, ...made);
+      renderEditor();
+      toast(`Made ${made.length} variant${made.length > 1 ? 's' : ''}`);
+    },
+    'lo-add': () => {
+      const box = $('#loAdd');
+      const v = box.value.trim();
+      if (!v) return;
+      P.loadout.items = filled(P.loadout.items).concat(v);
+      renderEditor();
+      $('#loAdd').focus();
+    },
+    'add-zone': () => { P.features.zones.list.push({ name: '', pos: '', radius: 100 }); renderEditor(); },
+    'del-zone': (v) => { P.features.zones.list.splice(+v, 1); renderEditor(); },
+    // loot editor
+    'loot-server': async () => {
+      const r = await act(() => call('loot.readTypes'));
+      if (!r) return;
+      try { setLootDb(r.text, r.file); } catch (err) { return notify(err.message, 'e'); }
+      changed(true);
+      if (ui.sec === 'loot') renderEditor();
+      toast(`Loaded ${lootDb.list.length} loot items`);
+    },
+    'loot-pick': async () => {
+      if (!DESKTOP) return $('#typesFile').click();
+      const r = await act(() => call('loot.readTypes', { pick: true }));
+      if (!r) return;
+      try { setLootDb(r.text, r.file); } catch (err) { return notify(err.message, 'e'); }
+      changed(true); renderEditor();
+      toast(`Loaded ${lootDb.list.length} loot items`);
+    },
+    'loot-files': () => { ui.lootFiles = !ui.lootFiles; renderEditor(); },
+    'loot-page': (v) => { lootUi.page = +v; refreshLoot(); $('#lootTable').scrollIntoView({ block: 'start' }); },
+    'loot-reset': (v) => { delete P.loot[v]; refreshLoot(); },
+    'loot-mul': () => {
+      const x = Number($('#bulkMul').value);
+      if (!(x >= 0)) return toast('Type a number, e.g. 2 or 0.5');
+      lootBulk(`Amount × ${x}`, (n) => {
+        const e = lootGet(n);
+        const nominal = Math.round((Number(e.nominal) || 0) * x);
+        const min = Math.min(nominal, Math.round((Number(e.min) || 0) * x));
+        if (nominal === Number(e.nominal) && min === Number(e.min)) return false;
+        if (!lootEntry(n)) return false;
+        Object.assign(P.loot[n], { nominal, min });
+      });
+    },
+    'loot-life': () => {
+      const x = Math.round(Number($('#bulkLife').value));
+      if (!(x >= 0)) return toast('Type the lifetime in seconds');
+      lootBulk(`Lifetime ${x} s`, (n) => {
+        if (Number(lootGet(n).lifetime) === x || !lootEntry(n)) return false;
+        P.loot[n].lifetime = x;
+      });
+    },
+    'loot-off': () => lootBulk('Stopped spawning', (n) => {
+      const e = lootGet(n);
+      if ((Number(e.nominal) === 0 && Number(e.min) === 0) || !lootEntry(n)) return false;
+      Object.assign(P.loot[n], { nominal: 0, min: 0 });
+    }),
+    'loot-reset-all': () => lootBulk('Reset', (n) => { if (!P.loot[n]) return false; delete P.loot[n]; }),
+    // server settings
+    'cfg-load': async () => {
+      const r = await act(() => call('server.readCfg', { keys: G.SERVER_SETTINGS.map((x) => x[0]) }));
+      if (!r) return;
+      let n = 0;
+      G.SERVER_SETTINGS.forEach(([k, t]) => {
+        const v = Object.keys(r.values).find((x) => x.toLowerCase() === k.toLowerCase());
+        if (v === undefined) return;
+        P.server[k] = t === 'bool' ? (Number(r.values[v]) ? '1' : '0') : r.values[v];
+        n++;
+      });
+      renderEditor(); renderNav(); touch(); changed();
+      toast(`Loaded ${n} settings from serverDZ.cfg`);
+    },
+    'cfg-save': async () => {
+      const values = {};
+      G.SERVER_SETTINGS.forEach(([k, t]) => { const v = G.cfgValue(t, P.server[k]); if (v != null) values[k] = v; });
+      const n = Object.keys(values).length;
+      if (!n) return toast('Fill in at least one setting first');
+      if (!(await ask(`Write ${n} setting${n > 1 ? 's' : ''} into your server's serverDZ.cfg? A backup is made first.`))) return;
+      const res = await runStep('server.writeCfg', { values }, false);
+      if (res) toast(res[0]);
+    },
+    'cfg-clear': async () => { if (await ask('Clear all server settings in this project?')) { P.server = {}; renderEditor(); renderNav(); touch(); changed(); } },
     build: () => build(),
     save: () => saveProject(false),
     // desktop
@@ -613,7 +1044,7 @@
     'open-file': (v) => act(() => call('shell.open', { path: v })),
     sign: () => runStep('tools.sign'),
     'export-zip': async () => {
-      const r = G.generate(P, assets);
+      const r = gen();
       const zip = zipBytes(r);
       const res = await act(() => call('build.exportZip', { name: r.mod + '.zip', b64: toB64(zip) }));
       if (res) notify('Exported ' + res.path);
@@ -623,9 +1054,21 @@
     'install-server': () => runStep('install.server'),
     'install-game': () => runStep('install.game'),
     prepare: async () => { if (await ask('Change serverDZ.cfg for local testing (verifySignatures = 0, BattlEye = 0)? A backup is made first.')) runStep('test.prepare'); },
-    'launch-server': () => runStep('launch.server', { client: !!(last && last.client) }),
+    'launch-server': async () => { await runStep('launch.server', { client: !!(last && last.client) }); pollServer(); },
+    'stop-server': async () => { await runStep('server.stop', {}, false); await pollServer(); if (ui.sec === 'test') renderEditor(); },
+    'restore-server': async () => {
+      if (await ask('Put back the newest backups of serverDZ.cfg and cfgeconomycore.xml?')) runStep('server.restoreBackups');
+    },
+    quick: () => quickTest(),
+    'quick-join': () => quickJoin(),
+    'quick-cancel': () => { clearInterval(quick && quick.timer); quick = null; renderQuick(); notify('Didn\'t start DayZ. The server keeps running.'); },
+    publish: () => runStep('tools.publisher'),
+    associate: async () => {
+      const r = await act(() => call('app.associate'));
+      if (r) { associated = r.associated; renderEditor(); toast('.dzmod files now open in DayZ Mod Maker'); }
+    },
     'launch-game': () => runStep('launch.game', { client: !!(last && last.client) }),
-    logs: async () => { const r = await act(() => call('logs.read', { mod: mod() })); if (r) { logs = r; renderEditor(); } },
+    logs: () => readLogs(true),
     convert: async () => {
       const list = await act(() => call('tools.convert'));
       if (!list || !list.length) return;
@@ -643,7 +1086,8 @@
   // actions that don't change the project
   const VIEW_ONLY = new Set(['go', 'sel-item', 'sel-ov', 'sel-rec', 'build', 'save', 'open-recent', 'forget', 'choose-output', 'open-build',
     'open-file', 'sign', 'export-zip', 'choose-path', 'detect', 'install-server', 'install-game', 'prepare', 'launch-server', 'launch-game',
-    'logs', 'convert', 'del-item', 'clear-obj']);
+    'logs', 'convert', 'del-item', 'clear-obj', 'loot-server', 'loot-pick', 'loot-files', 'loot-page', 'loot-mul', 'loot-life', 'loot-off', 'loot-reset-all',
+    'cfg-load', 'cfg-save', 'cfg-clear', 'stop-server', 'restore-server', 'quick', 'quick-join', 'quick-cancel', 'publish', 'associate']);
 
   editor.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
@@ -654,7 +1098,26 @@
   });
   editor.addEventListener('input', (e) => {
     const el = e.target;
-    if (el.dataset.on) return;
+    if (el.dataset.loot) {
+      lootEdit(el.dataset.loot, el.dataset.f, el.value);
+      const tr = el.closest('tr');
+      tr.classList.add('changed');
+      tr.querySelector('.rb').innerHTML = lootResetBtn(el.dataset.loot);
+      renderNav(); touch(); changed();
+      return;
+    }
+    const on = el.dataset.on;
+    if (on === 'basefilter') return filterBases(el);
+    if (on === 'lootq' || on === 'lootcat' || on === 'lootusage' || on === 'lootchanged') {
+      if (on === 'lootq') lootUi.q = el.value;
+      else if (on === 'lootcat') lootUi.cat = el.value;
+      else if (on === 'lootusage') lootUi.usage = el.value;
+      else lootUi.changed = el.checked;
+      lootUi.page = 0;
+      return refreshLoot();
+    }
+    if (on === 'livelogs') { liveLogs = el.checked; if (liveLogs) readLogs(false); return; }
+    if (on) return;
     const k = el.dataset.k;
     if (!k) return;
     let v;
@@ -694,7 +1157,30 @@
       act(() => call('paths.setMission', { mission: el.value })).then((r) => { if (r) paths = r; });
     }
   });
+  function filterBases(input) {
+    const q = input.value.trim().toLowerCase();
+    const s = input.parentElement.querySelector('select');
+    s.querySelectorAll('optgroup').forEach((g) => {
+      let any = false;
+      g.querySelectorAll('option').forEach((o) => {
+        const hit = !q || o.textContent.toLowerCase().includes(q) || g.label.toLowerCase().includes(q);
+        o.hidden = !hit;
+        any = any || hit;
+      });
+      g.hidden = !any;
+    });
+  }
   editor.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.dataset.on === 'basefilter') {
+      e.preventDefault();
+      const s = e.target.parentElement.querySelector('select');
+      const o = [...s.querySelectorAll('optgroup:not([hidden]) option:not([hidden])')][0];
+      if (!o) return toast('No base item matches');
+      s.value = o.value;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      return;
+    }
+    if (e.key === 'Enter' && e.target.id === 'loAdd') { e.preventDefault(); A['lo-add'](); touch(); changed(); return; }
     if (e.key === 'Tab' && e.target.dataset.tab && !e.shiftKey) {
       e.preventDefault();
       const t = e.target, s = t.selectionStart;
@@ -745,35 +1231,109 @@
   }
   function buildFiles(r) {
     const pbo = K.buildPbo(r.pboFiles, { prefix: r.mod });
-    return [...r.files, { path: `@${r.mod}/addons/${r.mod}.pbo`, data: pbo }, { path: `${r.mod}.dzmod.json`, data: projectJson() }];
+    return [...r.files, { path: `@${r.mod}/addons/${r.mod}.pbo`, data: pbo }, { path: `${r.mod}.dzmod`, data: projectJson() }];
   }
   function zipBytes(r) {
     return K.buildZip(buildFiles(r).map((f) => ({ path: `${r.mod}/${f.path}`, data: f.data })));
   }
   let building = false;
   async function build() {
-    const r = G.generate(P, assets);
-    if (r.errors.length) { go('build'); return toast('Fix the red items first'); }
+    const r = gen();
+    if (r.errors.length) { go('build'); toast('Fix the red items first'); return false; }
     if (!DESKTOP) {
       download(`${r.mod}.zip`, zipBytes(r), 'application/zip');
-      return toast(`Built ${r.mod}.zip. Unzip it and read README.txt`);
+      toast(`Built ${r.mod}.zip. Unzip it and read README.txt`);
+      return true;
     }
-    if (building) return;
+    if (building) return false;
     building = true;
     try {
       const files = buildFiles(r).map((f) => (typeof f.data === 'string' ? { path: f.path, text: f.data } : { path: f.path, b64: toB64(f.data) }));
       const res = await act(() => call('build.write', { mod: r.mod, files }));
-      if (res) {
-        built = { dir: res.dir, mod: r.mod, at: res.built };
-        notify(`Built @${r.mod} (${res.files} files) in ${res.dir}`);
-        toast('Mod built');
-        if (ui.sec !== 'test') go('build'); else renderEditor();
-      }
+      if (!res) return false;
+      built = { dir: res.dir, mod: r.mod, at: res.built };
+      notify(`Built @${r.mod} (${res.files} files) in ${res.dir}`);
+      toast('Mod built');
+      if (quick) return true;
+      if (ui.sec !== 'test') go('build'); else renderEditor();
+      return true;
     } finally { building = false; }
   }
+
+  // ------------------------------------------------------------ quick test, server status, live logs (desktop)
+  let quick = null;          // { step } while running, { left, timer } while counting down to starting DayZ
+  let serverRunning = false;
+  let liveLogs = false;
+  let associated = true;
+  const QUICK_WAIT = 60;     // seconds the server gets to load before DayZ starts
+  async function quickTest() {
+    if (quick) return;
+    const client = !!(last && last.client);
+    quick = { step: 'Building…' };
+    renderQuick();
+    try {
+      if (!(await build())) throw new Error('The build didn\'t finish, so the quick test stopped.');
+      const steps = [['Installing on your server…', 'install.server'], ...(client ? [['Copying to your DayZ folder…', 'install.game']] : []),
+        ['Setting the server up for local testing…', 'test.prepare']];
+      if ((await call('server.status')).running) steps.push(['Stopping the old server…', 'server.stop']);
+      steps.push(['Starting the server…', 'launch.server', { client }]);
+      for (const [label, cmd, args] of steps) {
+        quick.step = label;
+        renderQuick();
+        const res = await call(cmd, Object.assign({ mod: mod() }, args || {}));
+        (Array.isArray(res) ? res : [res]).forEach((t) => notify(String(t)));
+      }
+      serverRunning = true;
+      quick = { left: QUICK_WAIT };
+      quick.timer = setInterval(() => {
+        if (!quick) return;
+        quick.left--;
+        if (quick.left <= 0) quickJoin(); else renderQuick();
+      }, 1000);
+      renderQuick();
+    } catch (err) {
+      notify(err.message, 'e');
+      quick = null;
+      renderQuick();
+    }
+  }
+  async function quickJoin() {
+    if (!quick) return;
+    clearInterval(quick.timer);
+    quick = null;
+    renderQuick();
+    await runStep('launch.game', { client: !!(last && last.client) }, false);
+    if (ui.sec === 'test') renderEditor();
+  }
+  async function pollServer() {
+    if (!DESKTOP || !paths || !paths.server.ok) return;
+    try {
+      const s = await call('server.status');
+      if (s.running === serverRunning) return;
+      serverRunning = s.running;
+      const el = $('#srvStatus');
+      if (el) { el.textContent = serverRunning ? '● Server running' : '○ Server stopped'; el.classList.toggle('on', serverRunning); }
+    } catch (e) { /* ignore */ }
+  }
+  async function readLogs(full) {
+    const r = await act(() => call('logs.read', { mod: mod() }));
+    if (!r) return;
+    logs = r;
+    if (full || !$('#logBox')) return renderEditor();
+    const box = $('#logBox');
+    const open = [...box.querySelectorAll('details')].map((d) => d.open);
+    box.innerHTML = logsHtml();
+    box.querySelectorAll('details').forEach((d, n) => { d.open = !!open[n]; });
+    box.querySelectorAll('pre.log').forEach((p) => { p.scrollTop = p.scrollHeight; });
+  }
+  setInterval(() => {
+    if (!DESKTOP || ui.sec !== 'test') return;
+    pollServer();
+    if (liveLogs) readLogs(false);
+  }, 5000);
   async function saveProject(saveAs) {
     if (!DESKTOP) {
-      download(`${G.modId(P)}.dzmod.json`, projectJson(), 'application/json');
+      download(`${G.modId(P)}.dzmod`, projectJson(), 'application/json');
       setDoc(undefined, false);
       toast('Project saved');
       return true;
@@ -797,6 +1357,18 @@
   }
 
   $('#buildBtn').addEventListener('click', build);
+  $('#undoBtn').addEventListener('click', undo);
+  $('#redoBtn').addEventListener('click', redo);
+  $('#typesFile').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    f.text().then((t) => {
+      try { setLootDb(t, f.name); } catch (err) { return toast(err.message); }
+      changed(true); renderEditor();
+      toast(`Loaded ${lootDb.list.length} loot items`);
+    });
+    e.target.value = '';
+  });
   $('#saveBtn').addEventListener('click', () => saveProject(false));
   $('#openBtn').addEventListener('click', () => (DESKTOP ? openFromDisk() : $('#openFile').click()));
   $('#openFile').addEventListener('change', (e) => {
@@ -817,13 +1389,16 @@
     built = null;
     Object.assign(ui, { item: 0, ov: 0, rec: 0, sec: 'mod' });
     setDoc(null, false);
+    resetHistory();
     renderAll();
     toast('New mod from "' + n + '"');
   });
   document.addEventListener('keydown', (e) => {
     if (!(e.ctrlKey || e.metaKey)) return;
     const k = e.key.toLowerCase();
-    if (k === 's') { e.preventDefault(); saveProject(e.shiftKey); }
+    if (k === 'z' && !textField(e.target)) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
+    else if (k === 'y' && !textField(e.target)) { e.preventDefault(); redo(); }
+    else if (k === 's') { e.preventDefault(); saveProject(e.shiftKey); }
     else if (k === 'o') { e.preventDefault(); $('#openBtn').click(); }
     else if (k === 'b') { e.preventDefault(); build(); }
     else if (k === 'n') { e.preventDefault(); tpl.focus(); }
@@ -837,6 +1412,8 @@
   }
 
   async function start() {
+    loadCachedTypes();
+    resetHistory();
     if (DESKTOP) {
       document.documentElement.classList.add('desktop');
       $('#openBtn').textContent = 'Open…';
@@ -848,6 +1425,7 @@
       const s = await act(() => call('app.startup'));
       if (s) {
         paths = s.paths;
+        associated = s.associated !== false;
         if (s.open) {
           try { openProject(s.open.text, s.open.path); return; } catch (err) { notify('Could not open ' + s.open.name, 'e'); }
         }

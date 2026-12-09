@@ -12,6 +12,7 @@ public sealed class DayZTools
     public string DsCreateKey => Path.Combine(_root, "Bin", "DsUtils", "DSCreateKey.exe");
     public string DsSignFile => Path.Combine(_root, "Bin", "DsUtils", "DSSignFile.exe");
     public string ImageToPaa => Path.Combine(_root, "Bin", "ImageToPAA", "ImageToPAA.exe");
+    public string Publisher => Path.Combine(_root, "Bin", "Publisher", "Publisher.exe");
 
     public static (int Exit, string Output) Run(string exe, string args, string workDir, int timeoutMs = 120_000)
     {
