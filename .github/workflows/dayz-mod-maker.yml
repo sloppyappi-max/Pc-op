@@ -1,4 +1,4 @@
-name: DayZ Mod Maker tests
+name: DayZ Mod Maker
 
 on:
   push:
@@ -13,4 +13,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: node DayZModMaker/tests/smoke.js
+      - name: Mod generator and PBO packer
+        run: node DayZModMaker/tests/smoke.js
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: File, Steam, server and log logic
+        run: dotnet test DayZModMaker/Core.Tests
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Publish DayZModMaker.exe (one file, no .NET install needed)
+        run: dotnet publish DayZModMaker/Desktop -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish/DayZModMaker
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DayZModMaker-windows-x64
+          path: publish/DayZModMaker

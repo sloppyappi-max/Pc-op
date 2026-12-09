@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The Windows program: a window hosting the editor UI, plus native file, Steam, DayZ Tools and server features. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>DayZModMaker</AssemblyName>
+    <RootNamespace>DayZModMaker.Desktop</RootNamespace>
+    <Product>DayZ Mod Maker</Product>
+    <Version>1.0.0</Version>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- Allows compiling on Linux/macOS build machines; the app itself runs on Windows. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- One DayZModMaker.exe: debug info embedded, no reference docs next to it. -->
+    <DebugType>embedded</DebugType>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+    <PublishDocumentationFile>false</PublishDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <ProjectReference Include="..\Core\DayZModMaker.Core.csproj" />
+    <!-- The editor UI is built into the .exe and unpacked to %LocalAppData% on start. -->
+    <EmbeddedResource Include="..\ui\**\*" LogicalName="ui/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Resource Include="app.ico" />
+  </ItemGroup>
+
+</Project>

@@ -3,7 +3,7 @@ VOICE   a field kit: practical, a little rugged, never cluttered
 IDEA    a stencilled supply manifest: each section is a crate you fill
 PICTURE the live file preview beside the form is the payoff
 COLOUR  olive drab ground, khaki paper text, one signal orange
-TYPE    Barlow Condensed headings, Barlow body, JetBrains Mono code
+TYPE    Bahnschrift condensed headings, Segoe UI body, Cascadia Mono code (all ship with Windows)
 LAYOUT  nav | editor | files; stacks under 1100px and 720px
 */
 :root {
@@ -14,14 +14,14 @@ LAYOUT  nav | editor | files; stacks under 1100px and 720px
 }
 * { box-sizing: border-box; min-width: 0; }
 
-body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 Barlow, system-ui, sans-serif; overflow-x: clip; }
-h1, h2, h3 { font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 700; line-height: 1.1; margin: 0; letter-spacing: .01em; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 'Segoe UI', system-ui, sans-serif; overflow-x: clip; }
+h1, h2, h3, h4, .brand strong { font-family: Bahnschrift, 'Arial Narrow', sans-serif; font-stretch: condensed; font-weight: 600; line-height: 1.1; margin: 0; letter-spacing: .01em; }
 h1 { font-size: 34px; }
 h2 { font-size: 22px; }
 h3 { font-size: 18px; }
 p { margin: 0 0 12px; }
 a { color: var(--khaki); }
-code, pre, textarea.mono { font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace; font-size: 13px; }
+code, pre, textarea.mono { font-family: 'Cascadia Mono', Consolas, ui-monospace, monospace; font-size: 13px; }
 code { background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
@@ -29,7 +29,7 @@ code { background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-w
 .top { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 10px max(2vw, 14px); background: var(--panel); border-bottom: 3px solid var(--olive); position: sticky; top: 0; z-index: 5; }
 .brand { display: flex; align-items: center; gap: 10px; margin-right: auto; }
 .brand svg { width: 38px; height: 38px; }
-.brand strong { display: block; font: 700 22px/1 'Barlow Condensed', sans-serif; }
+.brand strong { display: block; font-size: 22px; line-height: 1; }
 .brand span { color: var(--mute); font-size: 14px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
@@ -107,7 +107,7 @@ th { font-size: 14px; color: var(--mute); font-weight: 500; }
 .preview { border-left: 1px solid var(--line); background: var(--code); display: flex; flex-direction: column; position: sticky; top: 64px; height: calc(100vh - 64px); }
 .ph { display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line); }
 .ph h2 { font-size: 18px; }
-.tree { padding: 8px; border-bottom: 1px solid var(--line); max-height: 34%; overflow: auto; font-family: 'JetBrains Mono', monospace; font-size: 13px; }
+.tree { padding: 8px; border-bottom: 1px solid var(--line); max-height: 34%; overflow: auto; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 13px; }
 .tree button { display: block; width: 100%; text-align: left; min-height: 28px; padding: 3px 8px; border: 0; background: transparent; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree button[aria-current=true] { background: var(--panel2); color: var(--accent); }
 .code { margin: 0; padding: 14px; overflow: auto; flex: 1; white-space: pre; line-height: 1.5; tab-size: 4; color: #d9d4bf; }
@@ -129,3 +129,17 @@ th { font-size: 14px; color: var(--mute); font-weight: 500; }
   .top { position: static; }
   .preview { grid-column: auto; }
 }
+
+/* desktop-only parts */
+h4 { font-size: 17px; margin: 16px 0 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.bad { color: var(--bad); }
+.okt { color: var(--ok); font-size: 14px; }
+.steps { margin: 0 0 14px; padding: 0; list-style: none; counter-reset: s; display: flex; flex-direction: column; gap: 8px; }
+.steps li { counter-increment: s; display: flex; gap: 14px; align-items: center; justify-content: space-between; background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px 10px 48px; position: relative; }
+.steps li::before { content: counter(s); position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; border-radius: 50%; background: var(--olive); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+.steps li > button { flex: none; }
+pre.log { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-height: 320px; overflow: auto; white-space: pre; margin: 6px 0; }
+details summary { cursor: pointer; color: var(--mute); margin: 6px 0; }
+.recent { display: flex; gap: 6px; align-items: stretch; }
+.recent .it { flex: 1; }
+@media (max-width: 720px) { .steps li { flex-direction: column; align-items: flex-start; } }

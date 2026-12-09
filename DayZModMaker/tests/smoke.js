@@ -6,7 +6,7 @@ const vm = require('vm');
 const ctx = { TextEncoder, TextDecoder, console };
 ctx.globalThis = ctx;
 vm.createContext(ctx);
-for (const f of ['pack.js', 'catalog.js', 'generate.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'js', f), 'utf8'), ctx, { filename: f });
+for (const f of ['pack.js', 'catalog.js', 'generate.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'ui', 'js', f), 'utf8'), ctx, { filename: f });
 const { DZPack: K, DZCatalog: C, DZGen: G } = ctx;
 const out = process.argv[2];
 let failed = 0;

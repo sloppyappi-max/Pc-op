@@ -7,8 +7,71 @@
   const STORE = 'dzmm.project.v1', STORE_ASSETS = 'dzmm.assets.v1';
   const assets = new Map(); // asset path -> Uint8Array
   const ui = { sec: 'mod', item: 0, ov: 0, rec: 0, file: '' };
+  const STORE_DOC = 'dzmm.doc.v1';
   let P = load();
   let last = null;
+
+  // ------------------------------------------------------------ desktop bridge
+  // Inside DayZModMaker.exe the page talks to Windows through WebView2 messages.
+  const WV = window.chrome && window.chrome.webview;
+  const DESKTOP = !!WV;
+  const pending = new Map();
+  let rpcId = 0;
+  function call(cmd, args) {
+    return new Promise((resolve, reject) => {
+      const id = ++rpcId;
+      pending.set(id, { resolve, reject });
+      WV.postMessage({ id, cmd, args: args || {} });
+    });
+  }
+  if (DESKTOP) {
+    WV.addEventListener('message', (e) => {
+      const m = e.data || {};
+      if (m.id && pending.has(m.id)) {
+        const p = pending.get(m.id);
+        pending.delete(m.id);
+        if (m.ok) p.resolve(m.result); else p.reject(new Error(m.error || 'Something went wrong'));
+      } else if (m.event === 'saveAndClose') {
+        saveProject(false).then((ok) => { if (ok) call('app.close'); });
+      }
+    });
+  }
+  // runs a desktop action, shows its error as a message instead of failing silently
+  async function act(fn) {
+    try { return await fn(); } catch (err) { notify(err.message, 'e'); return null; }
+  }
+  const doc = loadDoc(); // { path, dirty } of the open project file
+  function loadDoc() { try { return Object.assign({ path: null, dirty: false }, JSON.parse(localStorage.getItem(STORE_DOC) || '{}')); } catch (e) { return { path: null, dirty: false }; } }
+  function setDoc(path, dirty) {
+    if (path !== undefined) doc.path = path;
+    doc.dirty = dirty;
+    try { localStorage.setItem(STORE_DOC, JSON.stringify(doc)); } catch (e) { /* ignore */ }
+    updateTitle();
+  }
+  function fileName(p) { return p ? p.split(/[\\/]/).pop() : ''; }
+  function updateTitle() {
+    const name = doc.path ? fileName(doc.path).replace(/\.dzmod\.json$|\.json$/i, '') : (P.meta.name || 'Untitled') + ' (not saved)';
+    if (DESKTOP) call('app.state', { title: name, dirty: doc.dirty }).catch(() => {});
+    else document.title = (doc.dirty ? '● ' : '') + name + ' – DayZ Mod Maker';
+  }
+  let paths = null;   // DayZ / server / tools folders (desktop)
+  let built = null;   // last build written to disk (desktop): { dir, mod, client, at }
+  let logs = null;    // last log read (desktop)
+  const actionLog = []; // messages from install / sign / launch
+  function notify(text, kind) {
+    actionLog.unshift({ text, kind: kind || 'ok', at: new Date().toLocaleTimeString() });
+    actionLog.length = Math.min(actionLog.length, 40);
+    if (kind === 'e') toast(text);
+    const box = $('#actionLog');
+    if (box) box.innerHTML = actionLogHtml();
+  }
+  function actionLogHtml() {
+    return actionLog.length ? actionLog.map((m) => `<div class="msg ${m.kind}"><small class="hint">${esc(m.at)}</small> ${esc(m.text)}</div>`).join('') : '<p class="hint">Results of each step show here.</p>';
+  }
+  async function ask(text) {
+    if (DESKTOP) return act(() => call('ui.ask', { text }));
+    return confirm(text);
+  }
 
   // ------------------------------------------------------------ storage
   function migrate(p) {
@@ -57,15 +120,17 @@
     for (const x of P.assets) if (assets.has(x.path)) a[x.path] = toB64(assets.get(x.path));
     return JSON.stringify({ app: 'DayZ Mod Maker', project: P, assetData: a }, null, 1);
   }
-  function openProject(text) {
+  function openProject(text, path) {
     const j = JSON.parse(text);
     const p = migrate(j.project || j);
     assets.clear();
     for (const [k, v] of Object.entries(j.assetData || {})) assets.set(k, fromB64(v));
     P = p;
+    built = null;
     Object.assign(ui, { item: 0, ov: 0, rec: 0, sec: 'mod' });
+    setDoc(path || null, false);
     renderAll();
-    toast('Project opened');
+    toast('Opened ' + (fileName(path) || 'project'));
   }
 
   // ------------------------------------------------------------ paths
@@ -131,11 +196,12 @@
     ['scripts', 'Custom code', () => ['game', 'world', 'mission'].filter((k) => P.scripts[k].trim()).length || ''],
     ['assets', 'Files & textures', () => P.assets.length],
     ['build', 'Build & export', () => (last && last.errors.length ? '!' : '')],
+    ['test', 'Test in DayZ', () => (paths && !(paths.dayz.ok && paths.server.ok) ? '!' : '')],
   ];
 
   const R = {};
 
-  R.mod = () => `${head('Make a DayZ mod', 'Fill in the parts you want and leave the rest empty. The right-hand panel shows the real mod files as you go. When you\'re done, click <b>Build mod</b> to get a ready-to-use @mod folder with a packed .pbo.')}
+  R.mod = () => `${head('Make a DayZ mod', 'Fill in the parts you want and leave the rest empty. The right-hand panel shows the real mod files as you go. When you\'re done, click <b>Build mod</b> to get a ready-to-use @mod folder with a packed .pbo' + (DESKTOP ? ', then test it in DayZ from the <b>Test in DayZ</b> page.' : '.'))}
     <div class="card"><h3>Your mod</h3><div class="grid two">
       ${fld('Mod name', 'meta.name', P.meta.name, { hint: 'Letters, numbers and _ only. Used as the folder and class prefix.', on: 'name' })}
       ${fld('Author', 'meta.author', P.meta.author)}
@@ -155,7 +221,8 @@
     <div class="card"><h3>Advanced</h3>
       <p class="hint">Addons your mod loads after (worked out from your items): <code>${esc(G.requiredAddons(P).join(', '))}</code></p>
       <div class="grid two">${fld('Extra required addons', 'meta.extraAddons', P.meta.extraAddons, { ph: 'e.g. DZ_Vehicles_Wheeled, CF', hint: 'Other mods or vanilla addons yours depends on, comma separated.' })}</div>
-    </div>`;
+    </div>
+    ${DESKTOP ? '<div class="card"><h3>Recent projects</h3><div id="recent" class="list" style="position:static;max-height:none"></div></div>' : ''}`;
 
   function baseSelect(it, i) {
     const groups = {};
@@ -341,30 +408,98 @@
   };
 
   R.assets = () => head('Files & textures', 'Add your textures (.paa), materials (.rvmat), models (.p3d), sounds (.ogg) or any other file. They are packed into the mod\'s PBO.') +
-    `<div class="card"><label class="drop" id="drop"><input type="file" id="assetInput" multiple hidden><b>Drop files here</b> or click to choose.<br><small class="hint">Textures must be .paa: convert .png/.tga with DayZ Tools → ImageToPAA. Name colour textures ending in <code>_co.paa</code>.</small></label></div>
+    `<div class="card"><label class="drop" id="drop"><input type="file" id="assetInput" multiple hidden><b>Drop files here</b> or click to choose.<br><small class="hint">Textures must be .paa. Name colour textures ending in <code>_co.paa</code>.</small></label>
+    ${DESKTOP ? `<div class="row" style="margin-top:12px"><button data-act="convert">Convert PNG / TGA / JPG to .paa…</button><small class="hint">Uses ImageToPAA from DayZ Tools. Image sizes must be powers of two: 512×512, 1024×1024, 2048×2048…</small></div>` : '<p class="hint" style="margin-top:10px">Convert .png/.tga with DayZ Tools → ImageToPAA, or use the DayZ Mod Maker desktop app, which converts for you.</p>'}</div>
     ${P.assets.length ? `<div class="card"><table><thead><tr><th>Path in your mod</th><th>Size</th><th></th></tr></thead><tbody>
       ${P.assets.map((a, n) => `<tr><td><input value="${esc(a.path)}" data-on="rename" data-i="${n}" aria-label="Path" spellcheck="false"></td><td style="white-space:nowrap">${(a.size / 1024).toFixed(1)} KB</td>
       <td><button class="small danger" data-act="del-asset" data-v="${n}">Remove</button></td></tr>`).join('')}
     </tbody></table><p class="hint" style="margin-top:8px">In config these become <code>${esc(G.modId(P))}\\data\\file.paa</code>. Pick them in an item's texture slots.</p></div>` : ''}`;
 
-  R.build = () => {
-    const r = G.generate(P, assets);
+  function checksHtml(r) {
     const e = r.errors.map((x) => `<div class="msg e">${esc(x)}</div>`).join('');
     const w = r.warnings.map((x) => `<div class="msg w">${esc(x)}</div>`).join('');
-    return head('Build & export', 'You get a zip with a ready @mod folder (packed .pbo), the editable source, server loot files, signing scripts and step-by-step instructions.') +
-      `<div class="card"><h3>Checks</h3>${e}${w}${!e && !w ? '<div class="msg ok">Everything looks good.</div>' : ''}</div>
-      <div class="card"><h3>Summary</h3>
-        <p><b>${P.items.length}</b> new items · <b>${P.overrides.length}</b> vanilla changes · <b>${P.recipes.length}</b> recipes · <b>${P.objects.length}</b> world objects · <b>${r.pboFiles.length}</b> files in the PBO</p>
-        <p>Start the server with <code>${esc(r.launch)}</code>${r.client ? ' and players load the mod too.' : '. This mod only runs on the server; players don\'t need to download it.'}</p>
+    return `<div class="card"><h3>Checks</h3>${e}${w}${!e && !w ? '<div class="msg ok">Everything looks good.</div>' : ''}</div>`;
+  }
+
+  R.build = () => {
+    const r = G.generate(P, assets);
+    const summary = `<p><b>${P.items.length}</b> new items · <b>${P.overrides.length}</b> vanilla changes · <b>${P.recipes.length}</b> recipes · <b>${P.objects.length}</b> world objects · <b>${r.pboFiles.length}</b> files in the PBO</p>
+        <p>Start the server with <code>${esc(r.launch)}</code>${r.client ? ' and players load the mod too.' : '. This mod only runs on the server; players don\'t need to download it.'}</p>`;
+    if (!DESKTOP) {
+      return head('Build & export', 'You get a zip with a ready @mod folder (packed .pbo), the editable source, server loot files, signing scripts and step-by-step instructions.') +
+        checksHtml(r) + `<div class="card"><h3>Summary</h3>${summary}
         <div class="row"><button class="primary big" data-act="build" ${r.errors.length ? 'disabled' : ''}>Build mod (.zip)</button><button data-act="save">Save project</button></div>
         <p class="hint" style="margin-top:10px">The PBO is unsigned. That's fine for testing and for servers with <code>verifySignatures = 0</code>. For public servers, run <code>sign_mod.bat</code> from the zip (needs DayZ Tools from Steam).</p>
+      </div>`;
+    }
+    const out = paths ? paths.output : '';
+    const isBuilt = built && built.mod === r.mod;
+    return head('Build & export', 'Builds a ready @mod folder (packed .pbo) on your PC, with the editable source, server loot files and instructions.') +
+      checksHtml(r) +
+      `<div class="card"><h3>Build</h3>${summary}
+        <p class="hint">Builds go to <code>${esc(out)}\\${esc(r.mod)}</code> <button class="small" data-act="choose-output">Change folder…</button></p>
+        <div class="row"><button class="primary big" data-act="build" ${r.errors.length ? 'disabled' : ''}>Build mod</button><button data-act="save">Save project</button></div>
+      </div>
+      ${isBuilt ? `<div class="card"><h3>Built at ${esc(built.at)}</h3>
+        <p><code>${esc(built.dir)}</code></p>
+        <div class="row">
+          <button data-act="open-build">Open folder</button>
+          <button data-act="sign" ${paths && paths.tools.ok ? '' : 'disabled title="Needs DayZ Tools"'}>Sign for public servers</button>
+          <button data-act="export-zip">Export as .zip…</button>
+          <button class="primary" data-act="go" data-v="test">Test it in DayZ →</button>
+        </div>
+        ${paths && !paths.tools.ok ? '<p class="hint" style="margin-top:8px">Signing needs DayZ Tools (free in Steam → Library → Tools). Set its folder on the <b>Test in DayZ</b> page.</p>' : `<p class="hint" style="margin-top:8px">Signing keeps your private key in <code>${esc(paths ? paths.keys : '')}</code>, outside the mod, so it's never shared. Rebuilding makes the PBO unsigned again: sign after each build you publish.</p>`}
+      </div>` : ''}
+      <div class="card"><h3>Messages</h3><div id="actionLog">${actionLogHtml()}</div></div>`;
+  };
+
+  function folderRow(key, label, info, help) {
+    return `<tr><td><b>${label}</b><br><small class="hint">${help}</small></td>
+      <td>${info && info.ok ? `<code>${esc(info.path)}</code>` : '<span class="bad">Not found</span>'}</td>
+      <td><button class="small" data-act="choose-path" data-v="${key}">${info && info.ok ? 'Change…' : 'Find…'}</button></td></tr>`;
+  }
+  R.test = () => {
+    const r = G.generate(P, assets);
+    const pth = paths || { dayz: {}, server: {}, tools: {}, missions: [] };
+    const isBuilt = built && built.mod === r.mod;
+    const lg = (title, l) => !l ? `<h4>${title}</h4><p class="hint">No log found yet.</p>` :
+      `<h4>${title} <small class="hint">${esc(fileName(l.file))} · ${esc(l.modified)}</small> <button class="small" data-act="open-file" data-v="${esc(l.file)}">Show file</button></h4>
+       ${l.problems.length ? `<pre class="log">${esc(l.problems.join('\n'))}</pre>` : '<div class="msg ok">No errors found in this log.</div>'}
+       <details><summary>Whole log (end)</summary><pre class="log">${esc(l.tail)}</pre></details>`;
+    return head('Test in DayZ', 'Run your mod on your own PC: install it on a local DayZ Server, start the server, and join it with the game.') +
+      `<div class="card"><h3>Your DayZ folders</h3>
+        <div class="scroll"><table class="stack"><thead><tr><th>Program</th><th>Folder</th><th></th></tr></thead><tbody>
+          ${folderRow('dayz', 'DayZ', pth.dayz, 'The game')}
+          ${folderRow('server', 'DayZ Server', pth.server, 'Free in Steam → Library → Tools')}
+          ${folderRow('tools', 'DayZ Tools', pth.tools, 'Free in Steam → Library → Tools. For signing and .paa textures')}
+        </tbody></table></div>
+        <div class="row" style="margin-top:10px">
+          ${pth.missions.length ? `<label class="field" style="min-width:260px"><span>Server mission (for loot settings)</span><select data-on="mission">${pth.missions.map((m) => `<option ${m === pth.mission ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>` : ''}
+          <button data-act="detect">Search Steam again</button>
+        </div>
+      </div>
+      <div class="card"><h3>Test your mod</h3>
+        <ol class="steps">
+          <li><div><b>Build it</b>${isBuilt ? ` <span class="okt">done at ${esc(built.at)}</span>` : ''}</div><button data-act="build" ${r.errors.length ? 'disabled' : ''}>${isBuilt ? 'Build again' : 'Build mod'}</button></li>
+          <li><div><b>Install it on your server</b><br><small class="hint">Copies @${esc(r.mod)}${r.client ? '' : ' (server only)'}, its key if signed${last && last.files.some((f) => f.path === 'server/types.xml') ? ', and your loot settings into the mission' : ''}.</small></div><button data-act="install-server" ${pth.server.ok ? '' : 'disabled'}>Install on server</button></li>
+          ${r.client ? `<li><div><b>Copy it to your game</b><br><small class="hint">Players need it too. This copies @${esc(r.mod)} into your DayZ folder.</small></div><button data-act="install-game" ${pth.dayz.ok ? '' : 'disabled'}>Copy to DayZ</button></li>` : ''}
+          <li><div><b>Set the server up for local testing</b> <small class="hint">(once)</small><br><small class="hint">Turns off signature checks and BattlEye in serverDZ.cfg so an unsigned test mod and a game started from here can join. A backup is made. Undo it before opening the server to players.</small></div><button data-act="prepare" ${pth.server.ok ? '' : 'disabled'}>Set up</button></li>
+          <li><div><b>Start the server</b><br><small class="hint">Wait until its window says it's ready (a minute or two).</small></div><button data-act="launch-server" ${pth.server.ok ? '' : 'disabled'}>Start server</button></li>
+          <li><div><b>Start DayZ and join</b><br><small class="hint">Steam must be running.</small></div><button class="primary" data-act="launch-game" ${pth.dayz.ok ? '' : 'disabled'}>Play</button></li>
+        </ol>
+        <div id="actionLog">${actionLogHtml()}</div>
+      </div>
+      <div class="card"><h3>Logs</h3>
+        <p class="hint">After testing, check here for script errors. Lines mentioning <code>${esc(r.mod)}</code> or errors are listed first.</p>
+        <div class="row"><button data-act="logs">Read newest logs</button></div>
+        ${logs ? lg('Game', logs.client) + lg('Server', logs.server) : ''}
       </div>`;
   };
 
   // ------------------------------------------------------------ render
   const nav = $('#nav'), editor = $('#editor');
   function renderNav() {
-    nav.innerHTML = SECTIONS.map(([id, label, n]) => {
+    nav.innerHTML = SECTIONS.filter((s) => DESKTOP || s[0] !== 'test').map(([id, label, n]) => {
       const c = n();
       return `<button data-sec="${id}" aria-current="${ui.sec === id}">${label}${c !== '' && c !== 0 ? `<span class="n ${c === '!' ? 'bad' : ''}">${c}</span>` : ''}</button>`;
     }).join('');
@@ -374,6 +509,7 @@
     editor.innerHTML = R[ui.sec]();
     window.scrollTo(0, y);
     bindDrop();
+    if (ui.sec === 'mod' && DESKTOP) renderRecent();
   }
   function renderList() {
     const l = $('#list');
@@ -382,13 +518,21 @@
   }
   function renderAll() { renderNav(); renderEditor(); changed(true); }
   function go(sec) { ui.sec = sec; renderNav(); renderEditor(); editor.focus({ preventScroll: true }); window.scrollTo(0, 0); }
+  async function renderRecent() {
+    const box = $('#recent');
+    if (!box) return;
+    const list = await act(() => call('project.recent'));
+    if (!list || !$('#recent')) return;
+    box.innerHTML = list.length ? list.map((r) => `<div class="recent"><button class="it" data-act="open-recent" data-v="${esc(r.path)}" ${r.exists ? '' : 'disabled'}>${esc(r.name)}<small>${esc(r.folder)}${r.modified ? ' · ' + esc(r.modified) : ' · missing'}</small></button><button class="small ghost" data-act="forget" data-v="${esc(r.path)}" aria-label="Remove from list">✕</button></div>`).join('')
+      : '<p class="hint">Projects you save or open show here.</p>';
+  }
 
   let genTimer = 0;
   function changed(now) {
     clearTimeout(genTimer);
     const run = () => {
       last = G.generate(P, assets);
-      $('#modLabel').textContent = '@' + last.mod;
+      $('#modLabel').textContent = '@' + last.mod + (doc.path ? ' · ' + fileName(doc.path) : '');
       renderNav();
       renderPreview();
       updateAssetList();
@@ -396,6 +540,7 @@
     };
     if (now) run(); else genTimer = setTimeout(run, 120);
   }
+  function touch() { if (!doc.dirty) setDoc(undefined, true); }
 
   function previewFiles() {
     const r = last;
@@ -420,12 +565,19 @@
     do { c = `${mod}_${base}${n}`; n++; } while (P.items.some((i) => i.cls === c));
     return c;
   }
+  const mod = () => G.modId(P);
+  async function runStep(cmd, args, render) {
+    const res = await act(() => call(cmd, Object.assign({ mod: mod() }, args)));
+    if (res) (Array.isArray(res) ? res : [res]).forEach((t) => notify(String(t)));
+    if (render !== false) renderEditor();
+    return res;
+  }
   const A = {
     go: (v) => go(v),
     'add-item': () => { P.items.push(C.makeItem(C.BASES[1], uniqueCls('Item'))); ui.item = P.items.length - 1; renderEditor(); },
     'sel-item': (v) => { ui.item = +v; renderEditor(); },
     'dup-item': () => { const c = JSON.parse(JSON.stringify(P.items[ui.item])); c.cls = uniqueCls('Item'); P.items.splice(ui.item + 1, 0, c); ui.item++; renderEditor(); },
-    'del-item': () => { if (confirm('Delete this item?')) { P.items.splice(ui.item, 1); ui.item = Math.max(0, ui.item - 1); renderEditor(); } },
+    'del-item': async () => { if (await ask('Delete this item?')) { P.items.splice(ui.item, 1); ui.item = Math.max(0, ui.item - 1); renderEditor(); touch(); changed(); } },
     'tex-add': () => { P.items[ui.item].textures.push(''); renderEditor(); },
     'tex-del': () => { P.items[ui.item].textures.pop(); renderEditor(); },
     'tex-fill': () => { const t = P.items[ui.item].textures; t.fill(t[0] || ''); renderEditor(); },
@@ -439,7 +591,7 @@
     preset: (v) => { P.loadout.items = C.LOADOUT_PRESETS[v].slice(); P.loadout.hands = C.LOADOUT_HANDS[v] || ''; renderEditor(); },
     'add-obj': () => { P.objects.push({ type: '', pos: '0 0 0', ori: '0 0 0' }); renderEditor(); },
     'del-obj': (v) => { P.objects.splice(+v, 1); renderEditor(); },
-    'clear-obj': () => { if (confirm('Remove all world objects?')) { P.objects = []; renderEditor(); } },
+    'clear-obj': async () => { if (await ask('Remove all world objects?')) { P.objects = []; renderEditor(); touch(); changed(); } },
     'import-obj': () => {
       const got = G.parseEditorExport($('#importText').value);
       if (!got.length) return toast('No objects found in that text');
@@ -452,19 +604,57 @@
     },
     'del-asset': (v) => { const a = P.assets.splice(+v, 1)[0]; assets.delete(a.path); renderEditor(); },
     build: () => build(),
-    save: () => saveProject(),
+    save: () => saveProject(false),
+    // desktop
+    'open-recent': (v) => openFromDisk(v),
+    forget: async (v) => { await act(() => call('project.forget', { path: v })); renderRecent(); },
+    'choose-output': async () => { const r = await act(() => call('build.chooseOutput')); if (r) { paths = r; built = null; renderEditor(); } },
+    'open-build': () => act(() => call('shell.open', { path: built.dir })),
+    'open-file': (v) => act(() => call('shell.open', { path: v })),
+    sign: () => runStep('tools.sign'),
+    'export-zip': async () => {
+      const r = G.generate(P, assets);
+      const zip = zipBytes(r);
+      const res = await act(() => call('build.exportZip', { name: r.mod + '.zip', b64: toB64(zip) }));
+      if (res) notify('Exported ' + res.path);
+    },
+    'choose-path': async (v) => { const r = await act(() => call('paths.choose', { which: v })); if (r) { paths = r; renderEditor(); } },
+    detect: async () => { const r = await act(() => call('paths.detect')); if (r) { paths = r; renderEditor(); toast('Searched your Steam libraries'); } },
+    'install-server': () => runStep('install.server'),
+    'install-game': () => runStep('install.game'),
+    prepare: async () => { if (await ask('Change serverDZ.cfg for local testing (verifySignatures = 0, BattlEye = 0)? A backup is made first.')) runStep('test.prepare'); },
+    'launch-server': () => runStep('launch.server', { client: !!(last && last.client) }),
+    'launch-game': () => runStep('launch.game', { client: !!(last && last.client) }),
+    logs: async () => { const r = await act(() => call('logs.read', { mod: mod() })); if (r) { logs = r; renderEditor(); } },
+    convert: async () => {
+      const list = await act(() => call('tools.convert'));
+      if (!list || !list.length) return;
+      for (const f of list) {
+        const path = 'data/' + f.name.replace(/[^\w.\-]/g, '_');
+        const data = fromB64(f.b64);
+        const existing = P.assets.find((a) => a.path === path);
+        if (existing) existing.size = data.length; else P.assets.push({ path, size: data.length });
+        assets.set(path, data);
+      }
+      renderEditor(); touch(); changed();
+      toast(`Converted ${list.length} image${list.length > 1 ? 's' : ''} to .paa`);
+    },
   };
+  // actions that don't change the project
+  const VIEW_ONLY = new Set(['go', 'sel-item', 'sel-ov', 'sel-rec', 'build', 'save', 'open-recent', 'forget', 'choose-output', 'open-build',
+    'open-file', 'sign', 'export-zip', 'choose-path', 'detect', 'install-server', 'install-game', 'prepare', 'launch-server', 'launch-game',
+    'logs', 'convert', 'del-item', 'clear-obj']);
 
   editor.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled) return;
-    A[b.dataset.act](b.dataset.v);
-    changed();
+    const name = b.dataset.act;
+    A[name](b.dataset.v);
+    if (!VIEW_ONLY.has(name)) { touch(); changed(); }
   });
   editor.addEventListener('input', (e) => {
     const el = e.target;
-    if (el.dataset.on === 'base') return;
-    if (el.dataset.on === 'rename') return;
+    if (el.dataset.on) return;
     const k = el.dataset.k;
     if (!k) return;
     let v;
@@ -477,7 +667,9 @@
     setPath(P, k, v);
     if (el.dataset.rr) renderEditor();
     else if (el.dataset.rl) renderList();
+    touch();
     changed();
+    if (k === 'meta.name' && !doc.path) updateTitle();
   });
   editor.addEventListener('change', (e) => {
     const el = e.target;
@@ -491,13 +683,15 @@
         it.textures = Array.from({ length: b.tex }, (_, n) => t[n] || '');
         it.spawn.category = C.KIND_CATEGORY[b.kind] || it.spawn.category;
       }
-      renderEditor(); changed();
+      renderEditor(); touch(); changed();
     } else if (el.dataset.on === 'rename') {
       const a = P.assets[+el.dataset.i];
       const np = el.value.trim().replace(/\\/g, '/').replace(/^\/+/, '');
       if (!np || P.assets.some((x) => x !== a && x.path === np)) { el.value = a.path; return toast('That path is empty or already used'); }
       const data = assets.get(a.path); assets.delete(a.path); a.path = np; assets.set(np, data);
-      changed();
+      touch(); changed();
+    } else if (el.dataset.on === 'mission') {
+      act(() => call('paths.setMission', { mission: el.value })).then((r) => { if (r) paths = r; });
     }
   });
   editor.addEventListener('keydown', (e) => {
@@ -511,22 +705,22 @@
   nav.addEventListener('click', (e) => { const b = e.target.closest('[data-sec]'); if (b) go(b.dataset.sec); });
   $('#tree').addEventListener('click', (e) => { const b = e.target.closest('[data-file]'); if (b) { ui.file = b.dataset.file; renderPreview(); } });
   $('#copyBtn').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('#code').textContent); toast('Copied'); } catch (err) { toast('Copy blocked by the browser: select the text and press Ctrl+C'); }
+    try { await navigator.clipboard.writeText($('#code').textContent); toast('Copied'); } catch (err) { toast('Copy was blocked: select the text and press Ctrl+C'); }
   });
 
   // assets
   function addFiles(list) {
     const files = [...list];
-    let pending = files.length;
-    if (!pending) return;
+    let left = files.length;
+    if (!left) return;
     files.forEach((f) => {
       const r = new FileReader();
       r.onload = () => {
-        let path = 'data/' + f.name.replace(/[^\w.\-]/g, '_');
+        const path = 'data/' + f.name.replace(/[^\w.\-]/g, '_');
         const existing = P.assets.find((a) => a.path === path);
         if (existing) existing.size = f.size; else P.assets.push({ path, size: f.size });
         assets.set(path, new Uint8Array(r.result));
-        if (--pending === 0) { renderEditor(); changed(); toast(`Added ${files.length} file${files.length > 1 ? 's' : ''}`); }
+        if (--left === 0) { renderEditor(); touch(); changed(); toast(`Added ${files.length} file${files.length > 1 ? 's' : ''}`); }
       };
       r.readAsArrayBuffer(f);
     });
@@ -549,20 +743,62 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
-  function build() {
+  function buildFiles(r) {
+    const pbo = K.buildPbo(r.pboFiles, { prefix: r.mod });
+    return [...r.files, { path: `@${r.mod}/addons/${r.mod}.pbo`, data: pbo }, { path: `${r.mod}.dzmod.json`, data: projectJson() }];
+  }
+  function zipBytes(r) {
+    return K.buildZip(buildFiles(r).map((f) => ({ path: `${r.mod}/${f.path}`, data: f.data })));
+  }
+  let building = false;
+  async function build() {
     const r = G.generate(P, assets);
     if (r.errors.length) { go('build'); return toast('Fix the red items first'); }
-    const pbo = K.buildPbo(r.pboFiles, { prefix: r.mod });
-    const files = [...r.files, { path: `@${r.mod}/addons/${r.mod}.pbo`, data: pbo }, { path: `${r.mod}.dzmod.json`, data: projectJson() }]
-      .map((f) => ({ path: `${r.mod}/${f.path}`, data: f.data }));
-    download(`${r.mod}.zip`, K.buildZip(files), 'application/zip');
-    toast(`Built ${r.mod}.zip. Unzip it and read README.txt`);
+    if (!DESKTOP) {
+      download(`${r.mod}.zip`, zipBytes(r), 'application/zip');
+      return toast(`Built ${r.mod}.zip. Unzip it and read README.txt`);
+    }
+    if (building) return;
+    building = true;
+    try {
+      const files = buildFiles(r).map((f) => (typeof f.data === 'string' ? { path: f.path, text: f.data } : { path: f.path, b64: toB64(f.data) }));
+      const res = await act(() => call('build.write', { mod: r.mod, files }));
+      if (res) {
+        built = { dir: res.dir, mod: r.mod, at: res.built };
+        notify(`Built @${r.mod} (${res.files} files) in ${res.dir}`);
+        toast('Mod built');
+        if (ui.sec !== 'test') go('build'); else renderEditor();
+      }
+    } finally { building = false; }
   }
-  function saveProject() { download(`${G.modId(P)}.dzmod.json`, projectJson(), 'application/json'); toast('Project saved'); }
+  async function saveProject(saveAs) {
+    if (!DESKTOP) {
+      download(`${G.modId(P)}.dzmod.json`, projectJson(), 'application/json');
+      setDoc(undefined, false);
+      toast('Project saved');
+      return true;
+    }
+    const res = await act(() => call('project.save', { path: saveAs ? null : doc.path, text: projectJson(), name: G.modId(P) }));
+    if (!res) return false;
+    setDoc(res.path, false);
+    changed(true);
+    toast('Saved ' + res.name);
+    return true;
+  }
+  async function confirmDiscard() {
+    if (!doc.dirty) return true;
+    return ask('You have unsaved changes. Continue without saving them?');
+  }
+  async function openFromDisk(path) {
+    if (!(await confirmDiscard())) return;
+    const res = await act(() => call('project.open', { path: path || null }));
+    if (!res) return;
+    try { openProject(res.text, res.path); } catch (err) { notify('That file is not a DayZ Mod Maker project.', 'e'); }
+  }
 
   $('#buildBtn').addEventListener('click', build);
-  $('#saveBtn').addEventListener('click', saveProject);
-  $('#openBtn').addEventListener('click', () => $('#openFile').click());
+  $('#saveBtn').addEventListener('click', () => saveProject(false));
+  $('#openBtn').addEventListener('click', () => (DESKTOP ? openFromDisk() : $('#openFile').click()));
   $('#openFile').addEventListener('change', (e) => {
     const f = e.target.files[0];
     if (!f) return;
@@ -571,25 +807,54 @@
   });
   const tpl = $('#template');
   tpl.innerHTML += Object.keys(C.TEMPLATES).map((n) => `<option>${esc(n)}</option>`).join('');
-  tpl.addEventListener('change', () => {
+  tpl.addEventListener('change', async () => {
     const n = tpl.value;
     tpl.value = '';
     if (!n) return;
-    const used = P.items.length || P.overrides.length || P.recipes.length || P.objects.length || Object.values(P.scripts).some((s) => s.trim());
-    if (used && !confirm('Start a new mod from "' + n + '"? Your current project will be replaced (save it first if you want to keep it).')) return;
+    if (!(await confirmDiscard())) return;
     P = C.TEMPLATES[n]();
     assets.clear();
+    built = null;
     Object.assign(ui, { item: 0, ov: 0, rec: 0, sec: 'mod' });
+    setDoc(null, false);
     renderAll();
-    toast('Started from "' + n + '"');
+    toast('New mod from "' + n + '"');
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const k = e.key.toLowerCase();
+    if (k === 's') { e.preventDefault(); saveProject(e.shiftKey); }
+    else if (k === 'o') { e.preventDefault(); $('#openBtn').click(); }
+    else if (k === 'b') { e.preventDefault(); build(); }
+    else if (k === 'n') { e.preventDefault(); tpl.focus(); }
   });
 
   let toastTimer = 0;
   function toast(t) {
     const el = $('#toast');
     el.textContent = t; el.classList.add('show');
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
   }
 
-  renderAll();
+  async function start() {
+    if (DESKTOP) {
+      document.documentElement.classList.add('desktop');
+      $('#openBtn').textContent = 'Open…';
+      $('#saveBtn').textContent = 'Save';
+      $('#openBtn').title = 'Ctrl+O';
+      $('#saveBtn').title = 'Ctrl+S (Ctrl+Shift+S: save as)';
+      $('#buildBtn').textContent = 'Build mod';
+      $('#buildBtn').title = 'Ctrl+B';
+      const s = await act(() => call('app.startup'));
+      if (s) {
+        paths = s.paths;
+        if (s.open) {
+          try { openProject(s.open.text, s.open.path); return; } catch (err) { notify('Could not open ' + s.open.name, 'e'); }
+        }
+      }
+    }
+    renderAll();
+    updateTitle();
+  }
+  start();
 })();
