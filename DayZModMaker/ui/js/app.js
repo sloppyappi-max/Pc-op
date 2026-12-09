@@ -1426,7 +1426,8 @@
       if (s) {
         paths = s.paths;
         associated = s.associated !== false;
-        if (s.open) {
+        // a double-clicked .dzmod file; don't silently replace unsaved work from last time
+        if (s.open && (!doc.dirty || (await ask(`Your last project has unsaved changes. Open ${s.open.name} anyway? Choose No to keep working on the last project.`)))) {
           try { openProject(s.open.text, s.open.path); return; } catch (err) { notify('Could not open ' + s.open.name, 'e'); }
         }
       }
