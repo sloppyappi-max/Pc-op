@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DayZ Mod Maker</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="9" width="34" height="24" rx="2" fill="#5b6b3a"/><rect x="3" y="9" width="34" height="6" fill="#47552c"/><rect x="16" y="9" width="8" height="24" fill="#c8b98a"/><rect x="3" y="31" width="34" height="2" fill="#2f381d"/></svg>
+    <div>
+      <strong>DayZ Mod Maker</strong>
+      <span id="modLabel">MyFirstMod</span>
+    </div>
+  </div>
+  <div class="actions">
+    <label class="sel">
+      <span class="sr">Start from a template</span>
+      <select id="template"><option value="">New from template…</option></select>
+    </label>
+    <button id="openBtn" class="ghost">Open project</button>
+    <button id="saveBtn" class="ghost">Save project</button>
+    <button id="buildBtn" class="primary">Build mod (.zip)</button>
+  </div>
+  <input type="file" id="openFile" accept=".json,.dzmod.json" hidden>
+</header>
+
+<div class="shell">
+  <nav id="nav" class="nav" aria-label="Sections"></nav>
+  <main id="editor" class="editor" tabindex="-1"></main>
+  <aside class="preview" aria-label="Generated files">
+    <div class="ph">
+      <h2>Your mod's files</h2>
+      <button id="copyBtn" class="ghost small">Copy</button>
+    </div>
+    <div id="tree" class="tree"></div>
+    <pre id="code" class="code"></pre>
+  </aside>
+</div>
+
+<datalist id="assetList"></datalist>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="js/pack.js"></script>
+<script src="js/catalog.js"></script>
+<script src="js/generate.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

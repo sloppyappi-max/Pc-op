@@ -1,0 +1,16 @@
+name: DayZ Mod Maker tests
+
+on:
+  push:
+    paths: ['DayZModMaker/**', '.github/workflows/dayz-mod-maker.yml']
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node DayZModMaker/tests/smoke.js

@@ -1,0 +1,593 @@
+// Turns a DayZ Mod Maker project into mod files: config.cpp, Enforce Script, types.xml, mod.cpp, docs.
+(function (root) {
+  'use strict';
+  const T = '\t';
+
+  function modId(p) {
+    let s = String(p.meta.name || '').replace(/[^A-Za-z0-9_]/g, '');
+    if (!s) s = 'MyMod';
+    if (!/^[A-Za-z]/.test(s)) s = 'M' + s;
+    return s;
+  }
+  const trim = (s) => String(s ?? '').trim();
+  const validCls = (s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
+  const cstr = (s) => '"' + String(s ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ') + '"';
+  const es = (s) => '"' + String(s ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n') + '"';
+  const num = (v) => { if (v === '' || v == null) return null; const x = Number(v); return Number.isFinite(x) ? x : null; };
+  const indent = (text, pad) => String(text).split('\n').map((l) => (l.trim() ? pad + l : '')).join('\n');
+  const xml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const vec = (s) => {
+    const parts = String(s || '').trim().split(/[\s,]+/).map(Number).filter((x) => Number.isFinite(x));
+    while (parts.length < 3) parts.push(0);
+    return parts.slice(0, 3).join(' ');
+  };
+
+  function texPath(mod, t) {
+    t = trim(t).replace(/\//g, '\\');
+    if (!t) return '';
+    const low = t.toLowerCase();
+    if (low.startsWith('dz\\') || low.startsWith(mod.toLowerCase() + '\\') || low.startsWith('#')) return t;
+    return mod + '\\' + t.replace(/^\\+/, '');
+  }
+
+  const lines = (a) => (Array.isArray(a) ? a : String(a || '').split('\n')).map(trim).filter(Boolean);
+
+  // "Class: Child1, Child2" -> { cls, children[] }
+  function parseLoadoutLine(line) {
+    const [head, rest] = String(line).split(':');
+    return { cls: trim(head), children: rest ? rest.split(',').map(trim).filter(Boolean) : [] };
+  }
+
+  // ---------------------------------------------------------------- scripts
+  function buildScripts(p, mod) {
+    const f = p.features;
+    const out = { game: [], world: [], mission: [] };
+
+    // ----- 4_World: stamina
+    if (f.noStamina) {
+      out.world.push({ name: 'Stamina.c', code:
+`// Unlimited stamina: stamina never drains.
+modded class StaminaHandler
+{
+	override void DepleteStamina(EStaminaModifiers modifier, float dT = -1)
+	{
+	}
+}
+` });
+    }
+
+    // ----- 4_World: PlayerBase (vitals + kill feed)
+    const pb = [];
+    if (f.noVitals) {
+      pb.push(
+`	// No hunger or thirst: keep food and water topped up.
+	override void OnScheduledTick(float deltaTime)
+	{
+		super.OnScheduledTick(deltaTime);
+		if (!GetGame().IsServer())
+			return;
+		if (GetStatEnergy())
+			GetStatEnergy().Set(GetStatEnergy().GetMax());
+		if (GetStatWater())
+			GetStatWater().Set(GetStatWater().GetMax());
+	}`);
+    }
+    if (f.killfeed) {
+      pb.push(
+`	// Kill feed: tells every player who died, who killed them and from how far.
+	override void EEKilled(Object killer)
+	{
+		super.EEKilled(killer);
+		if (!GetGame().IsServer())
+			return;
+
+		string victimName = "A survivor";
+		if (GetIdentity())
+			victimName = GetIdentity().GetName();
+		string msg = victimName + " died";
+
+		EntityAI killerEnt = EntityAI.Cast(killer);
+		if (killerEnt)
+		{
+			PlayerBase killerPlayer = PlayerBase.Cast(killerEnt.GetHierarchyRootPlayer());
+			if (killerPlayer && killerPlayer != this && killerPlayer.GetIdentity())
+			{
+				int dist = vector.Distance(killerPlayer.GetPosition(), GetPosition());
+				msg = killerPlayer.GetIdentity().GetName() + " killed " + victimName + " (" + dist.ToString() + " m)";
+			}
+		}
+
+		array<Man> players = new array<Man>;
+		GetGame().GetPlayers(players);
+		foreach (Man m : players)
+		{
+			if (m)
+				NotificationSystem.SendNotificationToPlayerExtended(m, 6, "Kill feed", msg);
+		}
+	}`);
+    }
+    if (pb.length) out.world.push({ name: 'PlayerBase.c', code: 'modded class PlayerBase\n{\n' + pb.join('\n\n') + '\n}\n' });
+
+    // ----- 4_World: recipes
+    const recipes = (p.recipes || []).filter((r) => trim(r.result) && r.ing && lines(String(r.ing[0].items).split(',')).length);
+    if (recipes.length) {
+      let code = '// Crafting recipes. Each class is one recipe; they are registered at the bottom.\n\n';
+      recipes.forEach((r, i) => {
+        const rc = `${mod}_Recipe${i + 1}`;
+        code += `class ${rc} extends RecipeBase\n{\n${T}override void Init()\n${T}{\n`;
+        code += `${T}${T}m_Name = ${es(r.name || 'Craft ' + r.result)};\n`;
+        code += `${T}${T}m_IsInstaRecipe = ${r.instant ? 'true' : 'false'};\n`;
+        code += `${T}${T}m_AnimationLength = ${Math.max(0.5, num(r.seconds) ?? 2)};\n\n`;
+        for (let k = 0; k < 2; k++) {
+          const ing = r.ing[k] || { items: '' };
+          const names = String(ing.items || '').split(',').map(trim).filter(Boolean);
+          code += `${T}${T}// ingredient ${k + 1}\n`;
+          code += `${T}${T}m_MinDamageIngredient[${k}] = -1;\n${T}${T}m_MaxDamageIngredient[${k}] = 3;\n`;
+          code += `${T}${T}m_MinQuantityIngredient[${k}] = ${ing.use === 'amount' ? Math.max(1, num(ing.amount) ?? 1) : -1};\n`;
+          code += `${T}${T}m_MaxQuantityIngredient[${k}] = -1;\n`;
+          names.forEach((n) => { code += `${T}${T}InsertIngredient(${k}, ${es(n)});\n`; });
+          code += `${T}${T}m_IngredientAddHealth[${k}] = 0;\n${T}${T}m_IngredientSetHealth[${k}] = -1;\n`;
+          code += `${T}${T}m_IngredientAddQuantity[${k}] = ${ing.use === 'amount' ? -Math.max(1, num(ing.amount) ?? 1) : 0};\n`;
+          code += `${T}${T}m_IngredientDestroy[${k}] = ${ing.use === 'destroy' ? 'true' : 'false'};\n\n`;
+        }
+        const count = Math.max(1, Math.min(10, num(r.count) ?? 1));
+        for (let k = 0; k < count; k++) {
+          code += `${T}${T}AddResult(${es(trim(r.result))});\n`;
+          code += `${T}${T}m_ResultSetFullQuantity[${k}] = false;\n${T}${T}m_ResultSetQuantity[${k}] = -1;\n`;
+          code += `${T}${T}m_ResultSetHealth[${k}] = -1;\n${T}${T}m_ResultInheritsHealth[${k}] = -1;\n`;
+          code += `${T}${T}m_ResultInheritsColor[${k}] = -1;\n${T}${T}m_ResultToInventory[${k}] = -2;\n`;
+          code += `${T}${T}m_ResultReplacesIngredient[${k}] = -1;\n`;
+        }
+        code += `${T}}\n\n${T}override bool CanDo(ItemBase ingredients[], PlayerBase player)\n${T}{\n${T}${T}return true;\n${T}}\n\n`;
+        code += `${T}override void Do(ItemBase ingredients[], PlayerBase player, array<ItemBase> results, float specialty_weight)\n${T}{\n${T}}\n}\n\n`;
+      });
+      code += `modded class PluginRecipesManager\n{\n${T}override void RegisterRecipies()\n${T}{\n${T}${T}super.RegisterRecipies();\n`;
+      recipes.forEach((r, i) => { code += `${T}${T}RegisterRecipe(new ${mod}_Recipe${i + 1});\n`; });
+      code += `${T}}\n}\n`;
+      out.world.push({ name: 'Recipes.c', code });
+    }
+
+    // ----- 5_Mission: MissionServer
+    const fields = [], onInit = [], onConnect = [], methods = [];
+    if (f.welcome && f.welcome.enabled) {
+      const parts = String(f.welcome.text || '').split('{name}').map(es);
+      onConnect.push(
+`		if (identity)
+		{
+			string welcomeText = ${parts.join(' + identity.GetName() + ')};
+			NotificationSystem.SendNotificationToPlayerIdentityExtended(identity, ${Math.max(3, num(f.welcome.seconds) ?? 12)}, ${es(f.welcome.title || 'Welcome')}, welcomeText);
+		}`);
+    }
+    const msgs = lines(f.broadcast && f.broadcast.messages);
+    if (f.broadcast && f.broadcast.enabled && msgs.length) {
+      const ms = Math.round(Math.max(1, num(f.broadcast.minutes) ?? 20) * 60000);
+      fields.push(`	protected int m_${mod}_MsgIndex;`);
+      onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_Broadcast, ${ms}, true);`);
+      methods.push(
+`	// Rotating server messages, shown to everyone every ${num(f.broadcast.minutes) ?? 20} min.
+	void ${mod}_Broadcast()
+	{
+		array<string> msgs = {${msgs.map(es).join(', ')}};
+		string text = msgs[m_${mod}_MsgIndex % msgs.Count()];
+		m_${mod}_MsgIndex++;
+		array<Man> players = new array<Man>;
+		GetGame().GetPlayers(players);
+		foreach (Man m : players)
+		{
+			if (m)
+				NotificationSystem.SendNotificationToPlayerExtended(m, 10, ${es(f.broadcast.title || 'Server')}, text);
+		}
+	}`);
+    }
+    const W = { clear: [0, 0, 0], overcast: [0.6, 0, 0], rain: [0.9, 0.8, 0.1], fog: [0.4, 0, 0.6] }[f.weather];
+    if (W) {
+      onInit.push(`		${mod}_LockWeather();`);
+      methods.push(
+`	// Weather locked to "${f.weather}".
+	void ${mod}_LockWeather()
+	{
+		Weather weather = GetGame().GetWeather();
+		weather.MissionWeather(true);
+		weather.GetOvercast().SetLimits(${W[0]}, ${W[0]});
+		weather.GetOvercast().Set(${W[0]}, 0, 0);
+		weather.GetRain().SetLimits(${W[1]}, ${W[1]});
+		weather.GetRain().Set(${W[1]}, 0, 0);
+		weather.GetFog().SetLimits(${W[2]}, ${W[2]});
+		weather.GetFog().Set(${W[2]}, 0, 0);
+	}`);
+    }
+    const lo = p.loadout || {};
+    const loItems = lines(lo.items).map(parseLoadoutLine).filter((x) => x.cls);
+    const hands = parseLoadoutLine(lo.hands || '');
+    if (lo.enabled && (loItems.length || hands.cls || lo.clear)) {
+      let body =
+`	// Starting loadout. Runs after the mission's own StartingEquipSetup, so it works with any init.c.
+	override void EquipCharacter(MenuDefaultCharacterData char_data)
+	{
+		super.EquipCharacter(char_data);
+		PlayerBase player = m_player;
+		if (!player)
+			return;
+`;
+      if (lo.clear) {
+        body +=
+`
+		// remove the default spawn gear
+		array<EntityAI> old = new array<EntityAI>;
+		player.GetInventory().EnumerateInventory(InventoryTraversalType.POSTORDER, old);
+		foreach (EntityAI e : old)
+		{
+			if (e && e != player)
+				GetGame().ObjectDelete(e);
+		}
+`;
+      }
+      body += '\n\t\tEntityAI item;\n';
+      for (const it of loItems) {
+        body += `\t\titem = player.GetInventory().CreateInInventory(${es(it.cls)});\n`;
+        for (const c of it.children) body += `\t\tif (item) item.GetInventory().CreateInInventory(${es(c)});\n`;
+      }
+      if (hands.cls) {
+        body += `\t\titem = player.GetHumanInventory().CreateInHands(${es(hands.cls)});\n`;
+        for (const c of hands.children) body += `\t\tif (item) item.GetInventory().CreateInInventory(${es(c)});\n`;
+      }
+      body += '\t}';
+      methods.push(body);
+    }
+    const objs = (p.objects || []).filter((o) => trim(o.type));
+    if (objs.length) {
+      onInit.push(`		${mod}_SpawnObjects();`);
+      let body = `	// World objects (buildings, props, walls). Spawned fresh at every server start.\n\tvoid ${mod}_SpawnObjects()\n\t{\n`;
+      for (const o of objs) body += `\t\t${mod}_SpawnObject(${es(trim(o.type))}, "${vec(o.pos)}", "${vec(o.ori)}");\n`;
+      body += '\t}\n\n';
+      body +=
+`	void ${mod}_SpawnObject(string type, vector position, vector orientation)
+	{
+		Object obj = GetGame().CreateObjectEx(type, position, ECE_SETUP | ECE_UPDATEPATHGRAPH | ECE_CREATEPHYSICS);
+		if (!obj)
+		{
+			Print("[${mod}] Could not spawn object: " + type);
+			return;
+		}
+		obj.SetPosition(position);
+		obj.SetOrientation(orientation);
+		obj.SetOrientation(obj.GetOrientation());
+		obj.SetFlags(EntityFlags.STATIC, false);
+		obj.Update();
+		obj.SetAffectPathgraph(true, false);
+		if (obj.CanAffectPathgraph())
+			GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(GetGame().UpdatePathgraphRegionByObject, 100, false, obj);
+	}`;
+      methods.push(body);
+    }
+    if (fields.length || onInit.length || onConnect.length || methods.length) {
+      const parts = [];
+      if (fields.length) parts.push(fields.join('\n'));
+      if (onInit.length) parts.push(`\toverride void OnInit()\n\t{\n\t\tsuper.OnInit();\n${onInit.join('\n')}\n\t}`);
+      if (onConnect.length) parts.push(`\toverride void InvokeOnConnect(PlayerBase player, PlayerIdentity identity)\n\t{\n\t\tsuper.InvokeOnConnect(player, identity);\n${onConnect.join('\n')}\n\t}`);
+      parts.push(...methods);
+      out.mission.push({ name: 'MissionServer.c', code: 'modded class MissionServer\n{\n' + parts.join('\n\n') + '\n}\n' });
+    }
+
+    // ----- custom code
+    const sc = p.scripts || {};
+    if (trim(sc.game)) out.game.push({ name: 'Custom.c', code: String(sc.game).replace(/\{MOD\}/g, mod) });
+    if (trim(sc.world)) out.world.push({ name: 'Custom.c', code: String(sc.world).replace(/\{MOD\}/g, mod) });
+    if (trim(sc.mission)) out.mission.push({ name: 'Custom.c', code: String(sc.mission).replace(/\{MOD\}/g, mod) });
+    return out;
+  }
+
+  // ---------------------------------------------------------------- config.cpp
+  function itemBody(it, mod) {
+    const L = [];
+    L.push('scope = 2;');
+    if (trim(it.displayName)) L.push(`displayName = ${cstr(it.displayName)};`);
+    if (trim(it.description)) L.push(`descriptionShort = ${cstr(it.description)};`);
+    if (num(it.weight) != null) L.push(`weight = ${num(it.weight)};`);
+    if (num(it.sizeW) != null && num(it.sizeH) != null) L.push(`itemSize[] = {${num(it.sizeW)}, ${num(it.sizeH)}};`);
+    if (num(it.cargoW) != null && num(it.cargoH) != null) L.push(`itemsCargoSize[] = {${num(it.cargoW)}, ${num(it.cargoH)}};`);
+    if (num(it.heat) != null) L.push(`heatIsolation = ${num(it.heat)};`);
+    if (num(it.quantMax) != null) {
+      if (it.stackable) L.push('canBeSplit = 1;');
+      L.push('varQuantityInit = ' + num(it.quantMax) + ';', 'varQuantityMin = 0;', 'varQuantityMax = ' + num(it.quantMax) + ';');
+    }
+    const tex = (it.textures || []).map((t) => texPath(mod, t));
+    if (tex.some(Boolean)) L.push(`hiddenSelectionsTextures[] = {${tex.map((t) => cstr(t)).join(', ')}};`);
+    if (num(it.health) != null) {
+      L.push('class DamageSystem', '{', '\tclass GlobalHealth', '\t{', '\t\tclass Health', '\t\t{',
+        `\t\t\thitpoints = ${num(it.health)};`, '\t\t\thealthLevels[] = {{1.0, {}}, {0.7, {}}, {0.5, {}}, {0.3, {}}, {0.0, {}}};',
+        '\t\t};', '\t};', '};');
+    }
+    const n = it.nutrition || {};
+    if ((it.kind === 'food' || it.kind === 'drink') && ['energy', 'water', 'fullness', 'toxicity'].some((k) => num(n[k]) != null)) {
+      L.push('class Nutrition', '{', `\tfullnessIndex = ${num(n.fullness) ?? 1};`, `\tenergy = ${num(n.energy) ?? 0};`,
+        `\twater = ${num(n.water) ?? 0};`, '\tnutritionalIndex = 1;', `\ttoxicity = ${num(n.toxicity) ?? 0};`, '};');
+    }
+    if (trim(it.extra)) L.push(...String(it.extra).replace(/\r/g, '').split('\n'));
+    return L;
+  }
+
+  function requiredAddons(p) {
+    const set = new Set(['DZ_Data', 'DZ_Scripts']);
+    for (const it of p.items || []) if (trim(it.addon)) set.add(trim(it.addon));
+    for (const o of p.overrides || []) if (trim(o.props) && trim(o.addon)) set.add(trim(o.addon));
+    String(p.meta.extraAddons || '').split(/[\s,]+/).map(trim).filter(Boolean).forEach((a) => set.add(a));
+    return [...set];
+  }
+
+  function buildConfig(p, mod, scripts) {
+    const items = (p.items || []).filter((i) => trim(i.cls));
+    const overrides = (p.overrides || []).filter((o) => trim(o.cls) && trim(o.props));
+    const L = [];
+    L.push(`// ${mod} - made with DayZ Mod Maker`);
+    L.push('');
+    L.push('class CfgPatches', '{', `\tclass ${mod}`, '\t{');
+    L.push(`\t\tunits[] = {${items.filter((i) => i.section === 'CfgVehicles').map((i) => cstr(i.cls)).join(', ')}};`);
+    L.push(`\t\tweapons[] = {${items.filter((i) => i.section === 'CfgWeapons').map((i) => cstr(i.cls)).join(', ')}};`);
+    L.push('\t\trequiredVersion = 0.1;');
+    L.push(`\t\trequiredAddons[] = {${requiredAddons(p).map(cstr).join(', ')}};`);
+    L.push('\t};', '};', '');
+
+    const mods = [['game', 'gameScriptModule', '3_Game', 'Game'], ['world', 'worldScriptModule', '4_World', 'World'], ['mission', 'missionScriptModule', '5_Mission', 'Mission']]
+      .filter(([k]) => scripts[k].length);
+    L.push('class CfgMods', '{', `\tclass ${mod}`, '\t{');
+    L.push(`\t\tdir = ${cstr(mod)};`, `\t\tname = ${cstr(p.meta.name || mod)};`, `\t\tcredits = ${cstr(p.meta.author)};`,
+      `\t\tauthor = ${cstr(p.meta.author)};`, '\t\tauthorID = "0";', `\t\tversion = ${cstr(p.meta.version || '1.0')};`,
+      '\t\textra = 0;', '\t\ttype = "mod";');
+    L.push(`\t\tdependencies[] = {${mods.map((m) => cstr(m[3])).join(', ')}};`);
+    if (mods.length) {
+      L.push('\t\tclass defs', '\t\t{');
+      for (const [, cn, dir] of mods) {
+        L.push(`\t\t\tclass ${cn}`, '\t\t\t{', '\t\t\t\tvalue = "";', `\t\t\t\tfiles[] = {${cstr(mod + '/scripts/' + dir)}};`, '\t\t\t};');
+      }
+      L.push('\t\t};');
+    }
+    L.push('\t};', '};');
+
+    const sections = [...new Set([...overrides.map((o) => o.section || 'CfgVehicles'), ...items.map((i) => i.section || 'CfgVehicles')])];
+    for (const sec of sections) {
+      const ov = overrides.filter((o) => (o.section || 'CfgVehicles') === sec);
+      const its = items.filter((i) => (i.section || 'CfgVehicles') === sec);
+      const defined = new Set([...ov.map((o) => trim(o.cls)), ...its.map((i) => trim(i.cls))]);
+      const fwd = [];
+      for (const x of [...ov.map((o) => trim(o.parent)), ...its.map((i) => trim(i.base))]) {
+        if (x && !defined.has(x) && !fwd.includes(x)) fwd.push(x);
+      }
+      L.push('', `class ${sec}`, '{');
+      fwd.forEach((x) => L.push(`\tclass ${x};`));
+      for (const o of ov) {
+        L.push('', `\t// changes to the vanilla ${trim(o.cls)}`);
+        L.push(trim(o.parent) ? `\tclass ${trim(o.cls)}: ${trim(o.parent)}` : `\tclass ${trim(o.cls)}`, '\t{');
+        L.push(indent(String(o.props).replace(/\r/g, ''), '\t\t'), '\t};');
+      }
+      for (const it of its) {
+        L.push('', `\tclass ${trim(it.cls)}: ${trim(it.base)}`, '\t{');
+        itemBody(it, mod).forEach((l) => L.push('\t\t' + l));
+        L.push('\t};');
+      }
+      L.push('};');
+    }
+    return L.join('\n') + '\n';
+  }
+
+  // ---------------------------------------------------------------- economy
+  function typeEntry(name, s) {
+    const n = (v, d) => (num(v) ?? d);
+    const L = [`\t<type name="${xml(name)}">`,
+      `\t\t<nominal>${n(s.nominal, 10)}</nominal>`, `\t\t<lifetime>${n(s.lifetime, 14400)}</lifetime>`,
+      `\t\t<restock>${n(s.restock, 0)}</restock>`, `\t\t<min>${n(s.min, 5)}</min>`,
+      `\t\t<quantmin>${n(s.quantmin, -1)}</quantmin>`, `\t\t<quantmax>${n(s.quantmax, -1)}</quantmax>`,
+      `\t\t<cost>${n(s.cost, 100)}</cost>`,
+      '\t\t<flags count_in_cargo="0" count_in_hoarder="0" count_in_map="1" count_in_player="0" crafted="0" deloot="0"/>',
+      `\t\t<category name="${xml(s.category || 'tools')}"/>`];
+    (s.usage || []).forEach((u) => L.push(`\t\t<usage name="${xml(u)}"/>`));
+    (s.value || []).forEach((v) => L.push(`\t\t<value name="${xml(v)}"/>`));
+    L.push('\t</type>');
+    return L.join('\n');
+  }
+  function buildTypes(p) {
+    const rows = [];
+    for (const it of p.items || []) if (trim(it.cls) && it.spawn && it.spawn.enabled) rows.push(typeEntry(trim(it.cls), it.spawn));
+    for (const o of p.overrides || []) if (trim(o.cls) && o.spawn && o.spawn.enabled) rows.push(typeEntry(trim(o.cls), o.spawn));
+    if (!rows.length) return null;
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<types>\n' + rows.join('\n') + '\n</types>\n';
+  }
+
+  // ---------------------------------------------------------------- checks
+  function validate(p, mod, scripts) {
+    const errors = [], warnings = [];
+    if (!trim(p.meta.name)) errors.push('Give your mod a name on the Mod details page.');
+    else if (mod !== p.meta.name) warnings.push(`The mod name will be used as "${mod}" (letters, numbers and _ only).`);
+    const seen = new Set();
+    (p.items || []).forEach((it, i) => {
+      const c = trim(it.cls), label = c || `Item ${i + 1}`;
+      if (!c) errors.push(`${label}: needs a class name.`);
+      else if (!validCls(c)) errors.push(`${label}: class names can only use letters, numbers and _, and can't start with a number.`);
+      if (c && seen.has(c)) errors.push(`${label}: two items have the same class name.`);
+      seen.add(c);
+      if (!trim(it.base)) errors.push(`${label}: pick what it's based on.`);
+      if (it.custom && !trim(it.addon)) warnings.push(`${label}: no "comes from addon" set. If the game says the base class is undefined, add the vanilla addon name.`);
+      const assetPaths = new Set((p.assets || []).map((a) => a.path.toLowerCase()));
+      (it.textures || []).forEach((t) => {
+        const tp = texPath(mod, t);
+        if (tp && tp.toLowerCase().startsWith(mod.toLowerCase() + '\\') && !assetPaths.has(tp.slice(mod.length + 1).replace(/\\/g, '/').toLowerCase())) {
+          warnings.push(`${label}: texture "${trim(t)}" isn't uploaded yet (Files & textures page). Add it before you play.`);
+        }
+        if (tp && !/\.(paa|rvmat)$/i.test(tp) && !tp.startsWith('#')) warnings.push(`${label}: texture "${trim(t)}" should be a .paa file (convert with DayZ Tools → ImageToPAA).`);
+      });
+      if (it.spawn && it.spawn.enabled && !(it.spawn.usage || []).length) warnings.push(`${label}: loot is on but no spawn places are ticked, so it won't spawn anywhere.`);
+    });
+    (p.overrides || []).forEach((o, i) => {
+      const label = trim(o.cls) || `Change ${i + 1}`;
+      if (!trim(o.cls)) errors.push(`${label}: needs the vanilla class name.`);
+      if (trim(o.props) && !trim(o.parent)) errors.push(`${label}: changing config needs the vanilla parent class (exactly as in the game's config).`);
+      if (trim(o.props) && !trim(o.addon)) warnings.push(`${label}: set "comes from addon" so your change loads after vanilla.`);
+      if (!trim(o.props) && !(o.spawn && o.spawn.enabled)) warnings.push(`${label}: nothing is changed yet.`);
+    });
+    (p.recipes || []).forEach((r, i) => {
+      const label = trim(r.name) || `Recipe ${i + 1}`;
+      if (!trim(r.result)) errors.push(`${label}: needs a result item.`);
+      if (!r.ing || !trim(r.ing[0].items) || !trim(r.ing[1].items)) errors.push(`${label}: needs two ingredients.`);
+    });
+    if (p.loadout && p.loadout.enabled && !lines(p.loadout.items).length && !trim(p.loadout.hands)) warnings.push('Spawn loadout is on but has no items.');
+    (p.objects || []).forEach((o, i) => { if (!trim(o.type)) warnings.push(`World object ${i + 1}: no class name, it will be skipped.`); });
+    for (const k of ['game', 'world', 'mission']) {
+      for (const f of scripts[k]) {
+        const code = f.code.replace(/\/\/.*$/gm, '').replace(/"(?:\\.|[^"\\])*"/g, '""');
+        const open = (code.match(/\{/g) || []).length, close = (code.match(/\}/g) || []).length;
+        if (open !== close) errors.push(`Custom code (${k}): { and } don't match (${open} open, ${close} close). The server won't start with this.`);
+      }
+    }
+    return { errors: [...new Set(errors)], warnings: [...new Set(warnings)] };
+  }
+
+  // ---------------------------------------------------------------- docs
+  function needsClient(p, scripts) {
+    return (p.items || []).length > 0 || (p.overrides || []).some((o) => trim(o.props)) || (p.recipes || []).length > 0 ||
+      p.features.noStamina || scripts.game.length > 0 || (p.scripts && trim(p.scripts.world)) || (p.assets || []).length > 0;
+  }
+
+  function readme(p, mod, client, hasTypes) {
+    const flag = client ? `-mod=@${mod}` : `-servermod=@${mod}`;
+    return `${p.meta.name || mod}  v${p.meta.version || '1.0'}${p.meta.author ? '  by ' + p.meta.author : ''}
+${p.meta.description ? '\n' + p.meta.description + '\n' : ''}
+Made with DayZ Mod Maker.
+
+WHAT'S IN THIS FOLDER
+  @${mod}\\                 The finished mod. Copy this whole folder.
+    addons\\${mod}.pbo      Your mod, packed and ready.
+    mod.cpp               Name and info shown in the launcher.
+    keys\\                 Put ${mod}.bikey here after signing (see below).
+  source\\${mod}\\          The unpacked files, if you want to edit them by hand.
+${hasTypes ? '  server\\                 Loot settings (types.xml) for your server.\n' : ''}  build_pbo.bat           Re-packs source\\${mod} with DayZ Tools after hand edits.
+  sign_mod.bat            Makes a key and signs the PBO (needed for public servers).
+  ${mod}.dzmod.json        Your project. Open it in DayZ Mod Maker to keep editing.
+
+PLAY IT ON YOUR OWN PC (quickest test)
+  1. Copy @${mod} into your DayZ Server folder
+     (Steam\\steamapps\\common\\DayZServer).
+  2. Start the server with:  ${flag}
+     ${client ? 'Example: DayZServer_x64.exe -config=serverDZ.cfg -port=2302 -mod=@' + mod : 'This mod only runs on the server, players do not need it.'}
+${client ? `  3. Players need the mod too. For a local test, copy @${mod} into your DayZ game folder
+     and start DayZ with -mod=@${mod} (or add it as a local mod in DayZ Launcher → Mods).
+` : ''}  ${client ? '4' : '3'}. For testing, set  verifySignatures = 0;  in serverDZ.cfg, or sign the mod (below).
+${hasTypes ? `
+TURN ON LOOT SPAWNS
+  1. In your mission folder (e.g. mpmissions\\dayzOffline.chernarusplus) make a folder named  ${mod.toLowerCase()}_ce
+  2. Copy server\\types.xml into it.
+  3. Open cfgeconomycore.xml in the mission folder and paste the lines from
+     server\\cfgeconomycore_snippet.xml just before </economycore>.
+  4. Restart the server. New items appear as the loot economy respawns them.
+` : ''}
+SIGN IT (for public servers with signature checks)
+  Install DayZ Tools from Steam, then double-click sign_mod.bat.
+  It creates keys_private\\${mod}.biprivatekey (keep it secret, never upload it),
+  copies ${mod}.bikey into @${mod}\\keys and signs the PBO.
+  Server owners copy the .bikey into their server's keys folder.
+
+PUBLISH ON THE STEAM WORKSHOP
+  Open DayZ Tools → Publisher, pick the @${mod} folder, add a picture and description, and publish.
+
+IF SOMETHING GOES WRONG
+  Look in the newest log file in %LocalAppData%\\DayZ (client) or the server's profile folder (server).
+  Script errors name the file and line, for example:  ${mod}/scripts/4_World/${mod}/PlayerBase.c(12)
+  Open that file in source\\${mod}, fix it (or fix it in the maker), and build again.
+`;
+  }
+
+  function buildBat(mod) {
+    return `@echo off
+REM Re-packs source\\${mod} into @${mod}\\addons\\${mod}.pbo with Addon Builder from DayZ Tools.
+REM Change TOOLS if DayZ Tools is installed somewhere else.
+set "TOOLS=C:\\Program Files (x86)\\Steam\\steamapps\\common\\DayZ Tools"
+"%TOOLS%\\Bin\\AddonBuilder\\AddonBuilder.exe" "%~dp0source\\${mod}" "%~dp0@${mod}\\addons" -clear -packonly -prefix=${mod}
+echo.
+echo If Addon Builder reported an unknown option, open Addon Builder normally and use:
+echo   Addon source directory:  %~dp0source\\${mod}
+echo   Destination directory:   %~dp0@${mod}\\addons
+echo   Options: tick "Binarize" off (pack only) and set the prefix to ${mod}
+pause
+`;
+  }
+  function signBat(mod) {
+    return `@echo off
+REM Creates a signing key (once) and signs @${mod}\\addons\\${mod}.pbo. Needs DayZ Tools from Steam.
+set "TOOLS=C:\\Program Files (x86)\\Steam\\steamapps\\common\\DayZ Tools"
+cd /d "%~dp0"
+if not exist "keys_private\\${mod}.biprivatekey" (
+  mkdir keys_private 2>nul
+  pushd keys_private
+  "%TOOLS%\\Bin\\DsUtils\\DSCreateKey.exe" ${mod}
+  popd
+)
+copy /y "keys_private\\${mod}.bikey" "@${mod}\\keys\\" >nul
+"%TOOLS%\\Bin\\DsUtils\\DSSignFile.exe" "keys_private\\${mod}.biprivatekey" "@${mod}\\addons\\${mod}.pbo"
+echo Signed. Share @${mod}\\keys\\${mod}.bikey with server owners. Never share keys_private.
+pause
+`;
+  }
+  function modCpp(p, mod) {
+    return [`name = ${cstr(p.meta.name || mod)};`, 'picture = "";', 'logo = "";', 'logoSmall = "";', 'logoOver = "";',
+      `tooltip = ${cstr(p.meta.name || mod)};`, `overview = ${cstr(p.meta.description)};`, 'action = "";',
+      `author = ${cstr(p.meta.author)};`, `version = ${cstr(p.meta.version || '1.0')};`].join('\n') + '\n';
+  }
+
+  // ---------------------------------------------------------------- main
+  // Returns { mod, pboFiles: [{path, data}], files: [{path, data}] (zip layout), errors, warnings, client }
+  function generate(p, assetData) {
+    const mod = modId(p);
+    const scripts = buildScripts(p, mod);
+    const pboFiles = [{ path: 'config.cpp', data: buildConfig(p, mod, scripts) }];
+    for (const [k, dir] of [['game', '3_Game'], ['world', '4_World'], ['mission', '5_Mission']]) {
+      for (const f of scripts[k]) pboFiles.push({ path: `scripts/${dir}/${mod}/${f.name}`, data: f.code });
+    }
+    for (const a of p.assets || []) {
+      const data = assetData && assetData.get(a.path);
+      if (data) pboFiles.push({ path: a.path, data });
+    }
+    const types = buildTypes(p);
+    const client = needsClient(p, scripts);
+    const { errors, warnings } = validate(p, mod, scripts);
+    const files = [];
+    files.push({ path: `@${mod}/mod.cpp`, data: modCpp(p, mod) });
+    files.push({ path: `@${mod}/keys/put_${mod}.bikey_here.txt`, data: 'Run sign_mod.bat to create the .bikey that goes in this folder.\n' });
+    for (const f of pboFiles) files.push({ path: `source/${mod}/${f.path}`, data: f.data });
+    if (types) {
+      files.push({ path: 'server/types.xml', data: types });
+      files.push({ path: 'server/cfgeconomycore_snippet.xml', data:
+`<!-- Paste inside <economycore> in your mission's cfgeconomycore.xml -->
+<ce folder="${mod.toLowerCase()}_ce">
+	<file name="types.xml" type="types" />
+</ce>
+` });
+    }
+    files.push({ path: 'README.txt', data: readme(p, mod, client, !!types) });
+    files.push({ path: 'build_pbo.bat', data: buildBat(mod).replace(/\n/g, '\r\n') });
+    files.push({ path: 'sign_mod.bat', data: signBat(mod).replace(/\n/g, '\r\n') });
+    return { mod, pboFiles, files, errors, warnings, client, launch: client ? `-mod=@${mod}` : `-servermod=@${mod}` };
+  }
+
+  function parseEditorExport(text) {
+    // Accepts DayZ Editor "init.c" exports: SpawnObject("Type", "x y z", "y p r"[, scale]);
+    const out = [];
+    const re = /SpawnObject\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"/g;
+    let m;
+    while ((m = re.exec(text))) out.push({ type: m[1], pos: vec(m[2]), ori: vec(m[3]) });
+    if (!out.length) {
+      // Also accept JSON exports with "Objects": [{ name|Type, pos|Position, ypr|Orientation }]
+      try {
+        const j = JSON.parse(text);
+        const arr = Array.isArray(j) ? j : j.Objects || j.objects || [];
+        for (const o of arr) {
+          const type = o.name || o.Type || o.type;
+          const pos = o.pos || o.Position || o.position;
+          const ori = o.ypr || o.Orientation || o.orientation || [0, 0, 0];
+          if (type && pos) out.push({ type, pos: vec(Array.isArray(pos) ? pos.join(' ') : pos), ori: vec(Array.isArray(ori) ? ori.join(' ') : ori) });
+        }
+      } catch (e) { /* not JSON */ }
+    }
+    return out;
+  }
+
+  root.DZGen = { generate, modId, texPath, parseEditorExport, requiredAddons };
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1,5 +1,8 @@
 # Family Hub
 
+> This repo also contains **[DayZ Mod Maker](DayZModMaker/README.md)**: open `DayZModMaker/index.html`
+> in a browser to build DayZ PC mods (items, loot, crafting, loadouts, server tweaks, custom scripts).
+
 A family life manager for your Windows PC. The main screen is a calendar of the current month,
 with a money panel beside it. Anyone in the house can add things from their phone over your home Wi-Fi.
 
