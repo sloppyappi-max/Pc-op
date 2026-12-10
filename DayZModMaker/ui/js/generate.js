@@ -83,6 +83,568 @@
     const l = serverMods(p, mod, client);
     return [l.client.length ? `"-mod=${l.client.join(';')}"` : '', l.server.length ? `"-servermod=${l.server.join(';')}"` : ''].filter(Boolean).join(' ');
   }
+  // ---------------------------------------------------------------- vehicles, airdrops, admin, events, economy
+  // Ready-to-drive vanilla vehicles: [id, name, class, parts]. "Part x4" fits four.
+  const VEHICLES = [
+    ['hatchback', 'Ada 4x4', 'OffroadHatchback', ['HatchbackWheel x4', 'HatchbackDoors_Driver', 'HatchbackDoors_CoDriver', 'HatchbackHood', 'HatchbackTrunk', 'CarBattery', 'CarRadiator', 'SparkPlug', 'HeadlightH7 x2']],
+    ['sedan', 'Olga 24', 'CivilianSedan', ['CivSedanWheel x4', 'CivSedanDoors_Driver', 'CivSedanDoors_CoDriver', 'CivSedanDoors_BackLeft', 'CivSedanDoors_BackRight', 'CivSedanHood', 'CivSedanTrunk', 'CarBattery', 'CarRadiator', 'SparkPlug', 'HeadlightH7 x2']],
+    ['gunter', 'Gunter 2', 'Hatchback_02', ['Hatchback_02_Wheel x4', 'Hatchback_02_Door_1_1', 'Hatchback_02_Door_1_2', 'Hatchback_02_Door_2_1', 'Hatchback_02_Door_2_2', 'Hatchback_02_Hood', 'Hatchback_02_Trunk', 'CarBattery', 'CarRadiator', 'SparkPlug', 'HeadlightH7 x2']],
+    ['sarka', 'Sarka 120', 'Sedan_02', ['Sedan_02_Wheel x4', 'Sedan_02_Door_1_1', 'Sedan_02_Door_1_2', 'Sedan_02_Door_2_1', 'Sedan_02_Door_2_2', 'Sedan_02_Hood', 'Sedan_02_Trunk', 'CarBattery', 'CarRadiator', 'SparkPlug', 'HeadlightH7 x2']],
+    ['humvee', 'M1025', 'Offroad_02', ['Offroad_02_Wheel x4', 'Offroad_02_Door_1_1', 'Offroad_02_Door_1_2', 'Offroad_02_Door_2_1', 'Offroad_02_Door_2_2', 'Offroad_02_Hood', 'Offroad_02_Trunk', 'CarBattery', 'GlowPlug', 'HeadlightH7 x2']],
+    ['truck', 'M3S truck', 'Truck_01_Covered', ['Truck_01_Wheel x2', 'Truck_01_WheelDouble x4', 'Truck_01_Door_1_1', 'Truck_01_Door_2_1', 'Truck_01_Hood', 'TruckBattery', 'HeadlightH7 x2']],
+  ].map(([id, name, type, parts]) => ({ id, name, type, parts }));
+
+  // Admin chat commands: [id, how to type it, what it does]
+  const ADMIN_COMMANDS = [
+    ['heal', '/heal [name]', 'Heal yourself or a player: health, blood, shock, food, water, bleeding and sickness.'],
+    ['god', '/god', 'Turn "can\'t be hurt" on or off for yourself.'],
+    ['tp', '/tp x z', 'Teleport to a map position (from the Map editor or iZurvive).'],
+    ['goto', '/goto name', 'Teleport to a player. Part of their name is enough.'],
+    ['bring', '/bring name', 'Bring a player to you.'],
+    ['spawn', '/spawn ClassName [count]', 'Give yourself items (on the ground when your inventory is full).'],
+    ['car', '/car [name]', 'A ready-to-drive vehicle in front of you: hatchback, sedan, gunter, sarka, humvee or truck.'],
+    ['time', '/time hour, /day, /night', 'Set the time of day.'],
+    ['weather', '/clear, /rain', 'Clear skies, or rain.'],
+    ['msg', '/msg text', 'A message to everyone on the server.'],
+    ['players', '/players', 'Who is online.'],
+    ['pos', '/pos', 'Your position (x z), to paste into the Map editor.'],
+    ['kick', '/kick name', 'Kick a player off the server.'],
+  ].map(([id, usage, what]) => ({ id, usage, what }));
+
+  // mission db/globals.xml settings: [name, type (0 whole number, 1 decimal), label, vanilla value]
+  const GLOBALS = [
+    ['ZombieMaxCount', 0, 'Most infected on the map', 1000],
+    ['AnimalMaxCount', 0, 'Most animals on the map', 200],
+    ['TimeLogin', 0, 'Wait before spawning in (seconds)', 15],
+    ['TimeLogout', 0, 'Wait when logging out (seconds)', 15],
+    ['TimePenalty', 0, 'Extra logout wait after combat (seconds)', 20],
+    ['CleanupLifetimeDeadPlayer', 0, 'Dead players stay (seconds)', 3600],
+    ['CleanupLifetimeDeadAnimal', 0, 'Dead animals stay (seconds)', 1200],
+    ['CleanupLifetimeDeadInfected', 0, 'Dead infected stay (seconds)', 330],
+    ['CleanupLifetimeRuined', 0, 'Ruined items stay (seconds)', 330],
+    ['FlagRefreshFrequency', 0, 'Flag needs raising every (seconds)', 432000],
+    ['FlagRefreshMaxDuration', 0, 'Longest a flag keeps a base (seconds)', 3456000],
+    ['LootDamageMin', 1, 'Least wear on new loot (0-1)', 0],
+    ['LootDamageMax', 1, 'Most wear on new loot (0-1)', 0.82],
+  ].map(([name, type, label, def]) => ({ name, type, label, def }));
+
+  // "Part x4" lines -> one entry per part
+  function vehicleParts(list) {
+    const out = [];
+    for (const l of lines(list)) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s*[x×*]\s*(\d+))?$/.exec(l);
+      if (!m) continue;
+      for (let i = 0; i < Math.min(12, Number(m[2] || 1)); i++) out.push(m[1]);
+    }
+    return out;
+  }
+  function activeVehicles(p) {
+    return (p.vehicles || []).map((v) => {
+      const c = xz(v.pos);
+      const type = trim(v.type);
+      if (!c || !validCls(type)) return null;
+      // no parts listed: the full set for that vehicle
+      const preset = VEHICLES.find((x) => x.type.toLowerCase() === type.toLowerCase());
+      const parts = lines(v.parts).length || !preset ? vehicleParts(v.parts) : vehicleParts(preset.parts);
+      return { type, x: c.x, z: c.z, yaw: num(String(v.ori || '').trim().split(/[\s,]+/)[0]) || 0, parts };
+    }).filter(Boolean);
+  }
+  // airdrop points: "x z" with an optional name after the numbers
+  function dropPoints(list) {
+    return lines(list).map((l) => {
+      const m = /^\s*(-?[\d.]+)[\s,]+(-?[\d.]+)(?:[\s,]+(-?[\d.]+)(?=\s|$))?\s*(.*)$/.exec(l);
+      if (!m) return null;
+      const three = m[3] != null;
+      return { x: Number(m[1]), z: Number(three ? m[3] : m[2]), name: trim(m[4]) };
+    }).filter((x) => x && Number.isFinite(x.x) && Number.isFinite(x.z));
+  }
+  function adminOn(p, id) {
+    const a = p.admin;
+    return !!(a && a.enabled && a.commands && a.commands[id] !== false);
+  }
+  // one ID per line; anything after it (a name, a note) is ignored
+  function adminIds(p) { return lines(p.admin && p.admin.ids).map((l) => (/(?:^|\D)(7656119\d{10})(?:\D|$)/.exec(l) || [])[1]).filter(Boolean); }
+
+  // events.xml: <event name="..."> ... </event>
+  const EVENT_FIELDS = ['nominal', 'min', 'max', 'lifetime', 'restock', 'active'];
+  function parseEvents(text) {
+    const list = [];
+    const re = /<event\s+name\s*=\s*"([^"]+)"\s*>([\s\S]*?)<\/event>/g;
+    let m;
+    while ((m = re.exec(text))) {
+      const e = { name: m[1], raw: m[0] };
+      for (const f of EVENT_FIELDS) {
+        const v = new RegExp(`<${f}>\\s*(-?[\\d.]+)\\s*</${f}>`).exec(m[2]);
+        e[f] = v ? Number(v[1]) : null;
+      }
+      e.children = [...m[2].matchAll(/type\s*=\s*"([^"]+)"/g)].map((x) => x[1]);
+      list.push(e);
+    }
+    if (!list.length) throw new Error('No events found. Pick the events.xml from your mission\'s db folder.');
+    return list;
+  }
+  // the original event with the changed numbers put in
+  function eventEntry(e) {
+    let raw = String(e.raw || '');
+    for (const f of EVENT_FIELDS) {
+      if (num(e[f]) == null) continue;
+      raw = raw.replace(new RegExp(`(<${f}>)\\s*-?[\\d.]+\\s*(</${f}>)`), `$1${Math.round(num(e[f]))}$2`);
+    }
+    return raw;
+  }
+  function buildEvents(p) {
+    const list = Object.values(p.events || {}).filter((e) => e && e.raw);
+    if (!list.length) return null;
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<events>\n' + list.map((e) => '\t' + eventEntry(e).trim()).join('\n') + '\n</events>\n';
+  }
+  function globalValues(p) {
+    return GLOBALS.map((g) => ({ g, v: num((p.globals || {})[g.name]) })).filter((x) => x.v != null)
+      .map(({ g, v }) => ({ name: g.name, type: g.type, value: g.type === 0 ? String(Math.round(v)) : String(v) }));
+  }
+  function buildGlobals(p) {
+    const vals = globalValues(p);
+    if (!vals.length) return null;
+    return '<!-- DayZ Mod Maker: in mpmissions\\<your mission>\\db\\globals.xml, change these lines to the values below.\n' +
+      '     (The desktop app does it for you: Server settings > Save to my server.) -->\n' +
+      vals.map((x) => `<var name="${x.name}" type="${x.type}" value="${x.value}"/>`).join('\n') + '\n';
+  }
+
+  // 4_World: spawning a vehicle with all its parts (fixed spots and the /car command)
+  function vehiclesScript(p, mod) {
+    let code =
+`// Ready-to-drive vehicles: every part fitted and every fluid full.
+class ${mod}_Vehicles
+{
+	// With onlyIfEmpty the vehicle is skipped when one of the same kind is already within 10 m.
+	// Vehicles are saved between restarts, so this keeps one at each spot instead of piling them up.
+	static EntityAI Spawn(string type, vector position, float yaw, array<string> parts, bool onlyIfEmpty)
+	{
+		vector pos = position;
+		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
+		if (onlyIfEmpty)
+		{
+			array<Object> near = new array<Object>;
+			GetGame().GetObjectsAtPosition(pos, 10, near, null);
+			foreach (Object o : near)
+			{
+				if (o && o.IsKindOf(type))
+					return null;
+			}
+		}
+		EntityAI car = EntityAI.Cast(GetGame().CreateObjectEx(type, pos, ECE_PLACE_ON_SURFACE));
+		if (!car)
+		{
+			Print("[${mod}] Could not spawn vehicle: " + type);
+			return null;
+		}
+		vector ori = car.GetOrientation();
+		ori[0] = yaw;
+		car.SetOrientation(ori);
+		foreach (string part : parts)
+		{
+			car.GetInventory().CreateAttachment(part);
+		}
+		Car c = Car.Cast(car);
+		if (c)
+		{
+			c.Fill(CarFluid.FUEL, c.GetFluidCapacity(CarFluid.FUEL));
+			c.Fill(CarFluid.OIL, c.GetFluidCapacity(CarFluid.OIL));
+			c.Fill(CarFluid.BRAKE, c.GetFluidCapacity(CarFluid.BRAKE));
+			c.Fill(CarFluid.COOLANT, c.GetFluidCapacity(CarFluid.COOLANT));
+		}
+		return car;
+	}
+`;
+    if (adminOn(p, 'car')) {
+      code += `
+	// The vehicles admins can spawn with /car. An empty name gives the first one.
+	static bool Preset(string name, out string type, out array<string> parts)
+	{
+		parts = new array<string>;
+`;
+      VEHICLES.forEach((v, i) => {
+        code += `\t\t${i ? 'else if' : 'if'} (name == ${es(v.id)}${i ? '' : ' || name == ""'})\n\t\t{\n\t\t\ttype = ${es(v.type)};\n`;
+        for (const part of vehicleParts(v.parts)) code += `\t\t\tparts.Insert(${es(part)});\n`;
+        code += '\t\t}\n';
+      });
+      code += '\t\telse\n\t\t\treturn false;\n\t\treturn true;\n\t}\n';
+    }
+    return code + '}\n';
+  }
+
+  // 5_Mission: MissionServer pieces for vehicles, airdrops and admin commands
+  function serverExtras(p, mod, tellAll, onInit, fields, methods) {
+    const cars = activeVehicles(p);
+    if (cars.length) {
+      // a minute after start-up, once the saved vehicles have loaded, so the "spot is empty" check sees them
+      onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_SpawnVehicles, 60000, false);`);
+      let body = `	// Vehicles at fixed spots (Vehicles page). A minute after start-up, each empty spot gets one.\n\tvoid ${mod}_SpawnVehicles()\n\t{\n`;
+      cars.forEach((v, i) => {
+        body += v.parts.length ? `\t\tarray<string> parts${i} = {${v.parts.map(es).join(', ')}};\n` : `\t\tarray<string> parts${i} = new array<string>;\n`;
+        body += `\t\t${mod}_Vehicles.Spawn(${es(v.type)}, "${v.x} 0 ${v.z}", ${v.yaw}, parts${i}, true);\n`;
+      });
+      methods.push(body + '\t}');
+    }
+
+    const a = p.features && p.features.airdrop;
+    const drops = a && a.enabled ? dropPoints(a.points) : [];
+    const loot = a ? lines(a.items).filter(validCls) : [];
+    if (drops.length && loot.length) {
+      const mins = Math.max(5, num(a.minutes) || 60);
+      const count = Math.max(1, Math.min(50, Math.round(num(a.count) || 8)));
+      const life = Math.max(5, num(a.lifetime) || 45);
+      onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_Airdrop, ${Math.round(mins * 60000)}, true);`);
+      let body = `	// Airdrops: every ${mins} minutes a crate with ${count} random items lands at one of your drop points.\n\tvoid ${mod}_Airdrop()\n\t{\n`;
+      body += '\t\tarray<vector> points = new array<vector>;\n\t\tarray<string> names = new array<string>;\n';
+      drops.forEach((d) => {
+        body += `\t\tpoints.Insert(Vector(${d.x}, 0, ${d.z}));\n\t\tnames.Insert(${es(d.name || `${Math.round(d.x)} / ${Math.round(d.z)}`)});\n`;
+      });
+      body += `\t\tint pick = Math.RandomInt(0, points.Count());
+		vector pos = points[pick];
+		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
+		EntityAI crate = EntityAI.Cast(GetGame().CreateObjectEx(${es(trim(a.container) || 'SeaChest')}, pos, ECE_PLACE_ON_SURFACE));
+		if (!crate)
+		{
+			Print("[${mod}] Airdrop: could not spawn the crate");
+			return;
+		}
+		crate.SetLifetime(${Math.round(life * 60)});
+		array<string> loot = {${loot.map(es).join(', ')}};
+		for (int i = 0; i < ${count}; i++)
+		{
+			crate.GetInventory().CreateInInventory(loot.GetRandomElement());
+		}
+`;
+      if (a.smoke) {
+        body += `		// red smoke so players can find it
+		vector smokePos = pos;
+		smokePos[0] = smokePos[0] + 2;
+		Object smoke = GetGame().CreateObjectEx("M18SmokeGrenade_Red", smokePos, ECE_PLACE_ON_SURFACE);
+		if (smoke)
+			GetGame().GameScript.CallFunction(smoke, "Unpin", null, 0);
+`;
+      }
+      body += `		Print("[${mod}] Airdrop at " + names[pick]);
+		string text = ${es(trim(a.message) || 'A supply crate landed at')} + " " + names[pick] + ".";
+${tellAll('Airdrop', 'text', 12)}
+	}`;
+      methods.push(body);
+    }
+
+    const ad = p.admin;
+    if (ad && ad.enabled && adminIds(p).length) {
+      const on = (id) => adminOn(p, id);
+      const ids = adminIds(p);
+      fields.push(`	protected ref array<string> m_${mod}_God = new array<string>;`);
+      methods.push(
+`	// Admin chat commands. Admins (by Steam64 ID) type them in chat, for example /heal or /tp 6500 2500.
+	override void OnEvent(EventType eventTypeId, Param params)
+	{
+		super.OnEvent(eventTypeId, params);
+		if (eventTypeId != ChatMessageEventTypeID)
+			return;
+		ChatMessageEventParams chat = ChatMessageEventParams.Cast(params);
+		if (!chat)
+			return;
+		string text = chat.param3;
+		text = text.Trim();
+		if (text.Length() < 2 || text.Substring(0, 1) != "/")
+			return;
+		PlayerBase admin = ${mod}_FindAdmin(chat.param2);
+		if (admin)
+			${mod}_AdminCommand(admin, text.Substring(1, text.Length() - 1));
+	}
+
+	// The player who sent a chat message, if they are an admin. Two players with that name: nobody (no guessing).
+	PlayerBase ${mod}_FindAdmin(string name)
+	{
+		array<string> admins = {${ids.map(es).join(', ')}};
+		array<Man> players = new array<Man>;
+		GetGame().GetPlayers(players);
+		PlayerBase found;
+		int matches = 0;
+		foreach (Man m : players)
+		{
+			PlayerBase pb = PlayerBase.Cast(m);
+			if (pb && pb.GetIdentity() && pb.GetIdentity().GetName() == name)
+			{
+				found = pb;
+				matches++;
+			}
+		}
+		if (matches != 1)
+			return null;
+		if (admins.Find(found.GetIdentity().GetPlainId()) < 0)
+			return null;
+		return found;
+	}
+
+	// A player by name; part of the name is enough when only one player matches.
+	PlayerBase ${mod}_FindPlayer(string part)
+	{
+		string want = part;
+		want.ToLower();
+		array<Man> players = new array<Man>;
+		GetGame().GetPlayers(players);
+		PlayerBase found;
+		int matches = 0;
+		foreach (Man m : players)
+		{
+			PlayerBase pb = PlayerBase.Cast(m);
+			if (!pb || !pb.GetIdentity())
+				continue;
+			string name = pb.GetIdentity().GetName();
+			name.ToLower();
+			if (name == want)
+				return pb;
+			if (name.Contains(want))
+			{
+				found = pb;
+				matches++;
+			}
+		}
+		if (matches == 1)
+			return found;
+		return null;
+	}
+
+	void ${mod}_Tell(PlayerBase player, string text)
+	{
+		NotificationSystem.SendNotificationToPlayerExtended(player, 6, "Admin", text);
+	}
+
+	void ${mod}_AdminCommand(PlayerBase admin, string line)
+	{
+		array<string> args = new array<string>;
+		line.Split(" ", args);
+		for (int i = args.Count() - 1; i >= 0; i--)
+		{
+			if (args[i] == "")
+				args.Remove(i);
+		}
+		if (args.Count() == 0)
+			return;
+		string cmd = args[0];
+		cmd.ToLower();
+		string rest = "";
+		for (int j = 1; j < args.Count(); j++)
+		{
+			if (j > 1)
+				rest = rest + " ";
+			rest = rest + args[j];
+		}
+		Print("[${mod}] Admin " + admin.GetIdentity().GetName() + " (" + admin.GetIdentity().GetPlainId() + "): /" + line);
+		PlayerBase target = admin;
+		if (rest != "" && (cmd == "heal" || cmd == "goto" || cmd == "bring" || cmd == "kick"))
+		{
+			target = ${mod}_FindPlayer(rest);
+			if (!target)
+			{
+				${mod}_Tell(admin, "No single player matches \\"" + rest + "\\".");
+				return;
+			}
+		}
+${[
+  on('heal') && `		if (cmd == "heal")
+		{
+			target.SetHealth("", "", target.GetMaxHealth("", ""));
+			target.SetHealth("", "Blood", target.GetMaxHealth("", "Blood"));
+			target.SetHealth("", "Shock", target.GetMaxHealth("", "Shock"));
+			if (target.GetStatEnergy())
+				target.GetStatEnergy().Set(target.GetStatEnergy().GetMax());
+			if (target.GetStatWater())
+				target.GetStatWater().Set(target.GetStatWater().GetMax());
+			if (target.GetBleedingManagerServer())
+				target.GetBleedingManagerServer().RemoveAllSources();
+			target.RemoveAllAgents();
+			${mod}_Tell(admin, "Healed " + target.GetIdentity().GetName() + ".");
+			return;
+		}`,
+  on('god') && `		if (cmd == "god")
+		{
+			string id = admin.GetIdentity().GetPlainId();
+			if (m_${mod}_God.Find(id) >= 0)
+			{
+				m_${mod}_God.RemoveItem(id);
+				admin.SetAllowDamage(true);
+				${mod}_Tell(admin, "God mode off: you can be hurt again.");
+			}
+			else
+			{
+				m_${mod}_God.Insert(id);
+				admin.SetAllowDamage(false);
+				${mod}_Tell(admin, "God mode on: you can't be hurt.");
+			}
+			return;
+		}`,
+  on('tp') && `		if (cmd == "tp")
+		{
+			if (args.Count() < 3)
+			{
+				${mod}_Tell(admin, "Type /tp x z, for example /tp 6500 2500");
+				return;
+			}
+			float tx = args[1].ToFloat();
+			float tz = args[args.Count() - 1].ToFloat();
+			admin.SetPosition(Vector(tx, GetGame().SurfaceY(tx, tz), tz));
+			return;
+		}`,
+  on('goto') && `		if (cmd == "goto" && target != admin)
+		{
+			admin.SetPosition(target.GetPosition());
+			return;
+		}`,
+  on('bring') && `		if (cmd == "bring" && target != admin)
+		{
+			target.SetPosition(admin.GetPosition());
+			${mod}_Tell(target, "An admin brought you here.");
+			return;
+		}`,
+  on('kick') && `		if (cmd == "kick" && target != admin)
+		{
+			string kicked = target.GetIdentity().GetName();
+			GetGame().DisconnectPlayer(target.GetIdentity());
+			${mod}_Tell(admin, "Kicked " + kicked + ".");
+			return;
+		}`,
+  on('spawn') && `		if (cmd == "spawn")
+		{
+			if (args.Count() < 2)
+			{
+				${mod}_Tell(admin, "Type /spawn ClassName or /spawn ClassName 5");
+				return;
+			}
+			int count = 1;
+			if (args.Count() > 2)
+				count = Math.Clamp(args[2].ToInt(), 1, 50);
+			int made = 0;
+			for (int n = 0; n < count; n++)
+			{
+				EntityAI item = admin.GetInventory().CreateInInventory(args[1]);
+				if (!item)
+					item = EntityAI.Cast(GetGame().CreateObjectEx(args[1], admin.GetPosition(), ECE_PLACE_ON_SURFACE));
+				if (item)
+					made++;
+			}
+			if (made == 0)
+				${mod}_Tell(admin, "Couldn't spawn " + args[1] + ". Check the class name.");
+			else
+				${mod}_Tell(admin, "Spawned " + made.ToString() + " x " + args[1] + ".");
+			return;
+		}`,
+  on('car') && `		if (cmd == "car")
+		{
+			string carName = "";
+			if (args.Count() > 1)
+				carName = args[1];
+			carName.ToLower();
+			string carType;
+			array<string> carParts;
+			if (!${mod}_Vehicles.Preset(carName, carType, carParts))
+			{
+				${mod}_Tell(admin, "Pick one: ${VEHICLES.map((v) => v.id).join(', ')}");
+				return;
+			}
+			vector front = admin.GetPosition() + admin.GetDirection() * 6;
+			vector facing = admin.GetOrientation();
+			${mod}_Vehicles.Spawn(carType, front, facing[0], carParts, false);
+			return;
+		}`,
+  on('time') && `		if (cmd == "time" || cmd == "day" || cmd == "night")
+		{
+			int hour = 12;
+			if (cmd == "night")
+				hour = 0;
+			if (cmd == "time" && args.Count() > 1)
+				hour = Math.Clamp(args[1].ToInt(), 0, 23);
+			int year;
+			int month;
+			int day;
+			int oldHour;
+			int minute;
+			GetGame().GetWorld().GetDate(year, month, day, oldHour, minute);
+			GetGame().GetWorld().SetDate(year, month, day, hour, 0);
+			${mod}_Tell(admin, "Time set to " + hour.ToString() + ":00.");
+			return;
+		}`,
+  on('weather') && `		if (cmd == "clear" || cmd == "rain")
+		{
+			Weather weather = GetGame().GetWeather();
+			if (cmd == "clear")
+			{
+				weather.GetOvercast().Set(0, 30, 600);
+				weather.GetRain().Set(0, 30, 600);
+				weather.GetFog().Set(0, 30, 600);
+			}
+			else
+			{
+				weather.GetOvercast().Set(0.9, 30, 600);
+				weather.GetRain().Set(0.8, 30, 600);
+			}
+			return;
+		}`,
+  on('msg') && `		if (cmd == "msg" && rest != "")
+		{
+			string text = rest;
+${tellAll('Server', 'text', 12).replace(/^/gm, '\t')}
+			return;
+		}`,
+  on('players') && `		if (cmd == "players")
+		{
+			array<Man> online = new array<Man>;
+			GetGame().GetPlayers(online);
+			string list = "";
+			foreach (Man p : online)
+			{
+				if (!p || !p.GetIdentity())
+					continue;
+				if (list != "")
+					list = list + ", ";
+				list = list + p.GetIdentity().GetName();
+			}
+			${mod}_Tell(admin, online.Count().ToString() + " online: " + list);
+			return;
+		}`,
+  on('pos') && `		if (cmd == "pos")
+		{
+			vector here = admin.GetPosition();
+			int px = here[0];
+			int pz = here[2];
+			${mod}_Tell(admin, "You are at " + px.ToString() + " " + pz.ToString());
+			return;
+		}`,
+].filter(Boolean).join('\n')}
+		${mod}_Tell(admin, "Unknown command: /" + cmd);
+	}`);
+    }
+  }
+
+  // extra README sections
+  function extrasReadme(p, mod) {
+    let s = '';
+    const cars = activeVehicles(p);
+    if (cars.length) s += `\nVEHICLES\n  ${cars.length} ready-to-drive vehicle spot${cars.length > 1 ? 's' : ''}. A minute after the server starts, each empty spot gets a vehicle with every part\n  fitted and full fluids. A vehicle that is driven away is replaced at the next restart.\n`;
+    const a = p.features && p.features.airdrop;
+    if (a && a.enabled) s += `\nAIRDROPS\n  Every ${num(a.minutes) || 60} minutes a crate lands at one of ${dropPoints(a.points).length} drop points, and everyone is told where.\n  Crates disappear after ${num(a.lifetime) || 45} minutes.\n`;
+    if (p.admin && p.admin.enabled) {
+      s += `\nADMIN COMMANDS\n  Admins (Steam64 IDs): ${adminIds(p).join(', ') || '(none yet)'}\n  Type these in the game's chat:\n`;
+      s += ADMIN_COMMANDS.filter((c) => adminOn(p, c.id)).map((c) => `    ${c.usage.padEnd(30)} ${c.what}`).join('\n') + '\n';
+      s += '  Every command is written to the server\'s script log with the admin\'s name and Steam ID.\n';
+    }
+    if (buildEvents(p)) s += `\nEVENTS\n  server\\events.xml changes ${Object.keys(p.events || {}).length} events (vehicles, crash sites, infected...). It is installed like types.xml:\n  into the mission's ${mod.toLowerCase()}_ce folder, listed in cfgeconomycore.xml with type="events".\n`;
+    if (globalValues(p).length) s += `\nECONOMY SETTINGS\n  server\\globals_changes.xml lists ${globalValues(p).length} values to change in mpmissions\\<mission>\\db\\globals.xml.\n  "Install to my server" in the desktop app changes them for you (with a backup).\n`;
+    return s;
+  }
+
+  // placed objects as init.c lines in the DayZ Editor format, for other tools or a mission's init.c
+  function objectsInitC(list) {
+    const objs = (list || []).filter((o) => validCls(trim(o.type)) && xz(o.pos));
+    if (!objs.length) return '';
+    return '// Placed objects from DayZ Mod Maker. DayZ Editor can import these lines (File > Import).\n' +
+      '// Objects placed on the map have height 0: the mod puts them on the ground, other tools may not.\n' +
+      objs.map((o) => `SpawnObject(${es(trim(o.type))}, "${vec(o.pos)}", "${vec(o.ori)}", 1.0);`).join('\n') + '\n';
+  }
+
   function hasEffects(e) { return !!e && (num(e.health) || num(e.blood) || num(e.shock) || e.cure || e.bleeding); }
 
   // ---------------------------------------------------------------- scripts
@@ -306,6 +868,9 @@ modded class MissionGameplay
       code += `${T}}\n}\n`;
       out.world.push({ name: 'Recipes.c', code });
     }
+
+    // ----- 4_World: vehicles with all their parts
+    if (activeVehicles(p).length || (adminOn(p, 'car') && adminIds(p).length)) out.world.push({ name: 'Vehicles.c', code: vehiclesScript(p, mod) });
 
     // ----- 5_Mission: MissionServer
     const fields = [], onInit = [], onConnect = [], onDisconnect = [], methods = [];
@@ -555,6 +1120,7 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
 	}`;
       methods.push(body);
     }
+    serverExtras(p, mod, tellAll, onInit, fields, methods);
     if (fields.length || onInit.length || onConnect.length || onDisconnect.length || methods.length) {
       const parts = [];
       if (fields.length) parts.push(fields.join('\n'));
@@ -871,6 +1437,34 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
       });
       if (!(num(p.modded.port) > 0)) warnings.push('Modded server: set a port (2302 is the normal one).');
     }
+    (p.vehicles || []).forEach((v, i) => {
+      const label = `Vehicle ${i + 1}${trim(v.type) ? ' (' + trim(v.type) + ')' : ''}`;
+      if (!trim(v.type)) errors.push(`${label}: pick a vehicle.`);
+      else if (!validCls(trim(v.type))) errors.push(`${label}: the class name can only use letters, numbers and _.`);
+      if (!xz(v.pos)) warnings.push(`${label}: needs a position ("x z"). It will be skipped.`);
+      lines(v.parts).forEach((l) => { if (!/^[A-Za-z_][A-Za-z0-9_]*(\s*[x×*]\s*\d+)?$/.test(l)) warnings.push(`${label}: part "${l}" should be a class name, or "ClassName x4" for four.`); else checkName(l.split(/\s/)[0], label); });
+    });
+    const ad = p.features && p.features.airdrop;
+    if (ad && ad.enabled) {
+      if (!dropPoints(ad.points).length) warnings.push('Airdrops are on but there are no drop points yet (Map editor → Airdrop, or the Gameplay page).');
+      const bad = lines(ad.items).filter((x) => !validCls(x));
+      if (bad.length) warnings.push(`Airdrops: "${bad[0]}" isn't a class name. Put one class name per line.`);
+      if (!lines(ad.items).filter(validCls).length) warnings.push('Airdrops are on but the crate has no items to fill it with.');
+      lines(ad.items).filter(validCls).forEach((x) => checkName(x, 'Airdrops'));
+      if (trim(ad.container)) checkName(trim(ad.container), 'Airdrops');
+    }
+    if (p.admin && p.admin.enabled) {
+      const bad = lines(p.admin.ids).filter((l) => !/(^|\D)7656119\d{10}(\D|$)/.test(l));
+      if (!adminIds(p).length) warnings.push('Admin tools: add your Steam64 ID (17 digits, starts with 7656119). Until then no one can use the commands.');
+      if (bad.length) warnings.push(`Admin tools: "${bad[0]}" doesn't look like a Steam64 ID (17 digits starting with 7656119).`);
+    }
+    for (const [name, e] of Object.entries(p.events || {})) {
+      if (!e || !e.raw) errors.push(`Events, ${name}: load your events.xml again (this event's original settings are missing).`);
+      else if (num(e.min) != null && num(e.max) != null && num(e.min) > num(e.max)) warnings.push(`Events, ${name}: min is higher than max.`);
+    }
+    for (const [name, v] of Object.entries(p.globals || {})) {
+      if (trim(v) !== '' && num(v) == null) errors.push(`Economy setting ${name}: needs a number.`);
+    }
     for (const k of ['game', 'world', 'mission']) {
       for (const f of scripts[k]) {
         const code = f.code.replace(/\/\/.*$/gm, '').replace(/"(?:\\.|[^"\\])*"/g, '""');
@@ -920,7 +1514,7 @@ TURN ON LOOT SPAWNS
      server\\cfgeconomycore_snippet.xml just before </economycore>.
   4. Restart the server. New items appear as the loot economy respawns them.
 ` : ''}
-${moddedReadme(p, mod, client)}
+${moddedReadme(p, mod, client)}${extrasReadme(p, mod)}
 SIGN IT (for public servers with signature checks)
   Install DayZ Tools from Steam, then double-click sign_mod.bat.
   It creates keys_private\\${mod}.biprivatekey (keep it secret, never upload it),
@@ -1048,6 +1642,8 @@ pause
     }
     const types = buildTypes(p);
     const spawnable = buildSpawnable(p);
+    const events = buildEvents(p);
+    const globals = buildGlobals(p);
     const client = needsClient(p, scripts);
     const { errors, warnings } = validate(p, mod, scripts, known);
     const files = [];
@@ -1056,11 +1652,13 @@ pause
     for (const f of pboFiles) files.push({ path: `source/${mod}/${f.path}`, data: f.data });
     if (types) files.push({ path: 'server/types.xml', data: types });
     if (spawnable) files.push({ path: 'server/cfgspawnabletypes.xml', data: spawnable });
-    if (types || spawnable) {
+    if (events) files.push({ path: 'server/events.xml', data: events });
+    if (globals) files.push({ path: 'server/globals_changes.xml', data: globals });
+    if (types || spawnable || events) {
       files.push({ path: 'server/cfgeconomycore_snippet.xml', data:
 `<!-- Paste inside <economycore> in your mission's cfgeconomycore.xml -->
 <ce folder="${mod.toLowerCase()}_ce">
-${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<file name="cfgspawnabletypes.xml" type="spawnabletypes" />\n' : ''}</ce>
+${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<file name="cfgspawnabletypes.xml" type="spawnabletypes" />\n' : ''}${events ? '\t<file name="events.xml" type="events" />\n' : ''}</ce>
 ` });
     }
     const cfg = serverCfgLines(p);
@@ -1120,5 +1718,6 @@ ${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<fi
   root.DZGen = {
     generate, modId, texPath, parseEditorExport, parseRemovals, requiredAddons, parseTypes, typeEntry, chanceLine,
     SERVER_SETTINGS, cfgValue, xz, serverMods, startBat,
+    VEHICLES, ADMIN_COMMANDS, GLOBALS, parseEvents, eventEntry, vehicleParts, dropPoints, adminIds, activeVehicles, objectsInitC,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -362,6 +362,22 @@ internal sealed class Bridge
                 await File.WriteAllTextAsync(cfg, updated);
                 return new[] { $"Saved {pairs.Count} settings to serverDZ.cfg (backup: {Path.GetFileName(bak)}).", "Restart the server for them to take effect." };
             }
+            case "server.writeGlobals":
+            {
+                var server = RequireServer();
+                if (string.IsNullOrWhiteSpace(_settings.Mission)) throw new InvalidOperationException("Pick your server's mission on the Test in DayZ page first.");
+                var file = Path.Combine(server, "mpmissions", _settings.Mission, "db", "globals.xml");
+                if (!File.Exists(file)) throw new FileNotFoundException($"{file} was not found.", file);
+                var values = a.GetProperty("values").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString() ?? "", StringComparer.OrdinalIgnoreCase);
+                foreach (var (k, v) in values)
+                    if (!ConfigPatcher.IsSafeGlobal(k, v)) throw new ArgumentException($"{k} needs a number, not \"{v}\".");
+                // the same <var> lines the build writes to globals_changes.xml
+                var vars = string.Concat(values.Select(v => $"<var name=\"{v.Key}\" type=\"0\" value=\"{v.Value}\"/>\n"));
+                var mission = _settings.Mission;
+                var log = await Task.Run(() => ModFiles.ApplyGlobals(server, mission, vars));
+                if (log.Any(l => l.StartsWith("Saved"))) log.Add("Restart the server for them to take effect.");
+                return log;
+            }
             case "server.restoreBackups":
             {
                 var server = RequireServer();
@@ -373,15 +389,19 @@ internal sealed class Bridge
                 string? file = null;
                 if (Bool(a, "pick"))
                 {
-                    var dlg = new OpenFileDialog { Title = "Pick a types.xml", Filter = "types.xml|*.xml" };
+                    var pickName = Str(a, "name") ?? "types.xml";
+                    var dlg = new OpenFileDialog { Title = $"Pick a {pickName}", Filter = $"{pickName}|*.xml" };
                     if (dlg.ShowDialog(_win) != true) return null;
                     file = dlg.FileName;
                 }
                 else
                 {
+                    // types.xml (loot), events.xml (vehicles, crash sites, infected) or globals.xml (economy settings)
+                    var name = Str(a, "name") ?? "types.xml";
+                    if (name is not ("types.xml" or "events.xml" or "globals.xml")) throw new ArgumentException("Unknown mission file.");
                     var server = RequireServer();
                     if (string.IsNullOrWhiteSpace(_settings.Mission)) throw new InvalidOperationException("Pick your server's mission on the Test in DayZ page first.");
-                    file = Path.Combine(server, "mpmissions", _settings.Mission, "db", "types.xml");
+                    file = Path.Combine(server, "mpmissions", _settings.Mission, "db", name);
                     if (!File.Exists(file)) throw new FileNotFoundException($"{file} was not found.", file);
                 }
                 return new { file, text = await File.ReadAllTextAsync(file) };

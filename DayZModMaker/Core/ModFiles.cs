@@ -51,6 +51,39 @@ public static class ModFiles
         return dir;
     }
 
+    /// <summary>The files a mod's own central economy folder can hold.</summary>
+    public static readonly HashSet<string> CeFiles = new(StringComparer.OrdinalIgnoreCase) { "types.xml", "cfgspawnabletypes.xml", "events.xml" };
+
+    /// <summary>
+    /// Changes the given &lt;var&gt; values in the mission's db/globals.xml (a backup is kept). Only numbers, and only vars the file already has.
+    /// </summary>
+    public static List<string> ApplyGlobals(string serverDir, string mission, string varsXml)
+    {
+        var log = new List<string>();
+        var values = ConfigPatcher.ReadGlobals(varsXml);
+        var bad = values.Where(v => !ConfigPatcher.IsSafeGlobal(v.Key, v.Value)).Select(v => v.Key).ToList();
+        foreach (var b in bad) values.Remove(b);
+        if (bad.Count > 0) log.Add($"Economy settings left out (not numbers): {string.Join(", ", bad)}");
+        if (values.Count == 0) return log;
+        var file = Path.Combine(serverDir, "mpmissions", mission, "db", "globals.xml");
+        if (!File.Exists(file))
+        {
+            log.Add($"Economy settings were not saved: {file} was not found.");
+            return log;
+        }
+        var text = File.ReadAllText(file);
+        var updated = ConfigPatcher.SetGlobals(text, values, out var missing);
+        if (updated == text) log.Add("globals.xml already has your economy settings");
+        else
+        {
+            var bak = ConfigPatcher.Backup(file);
+            File.WriteAllText(file, updated);
+            log.Add($"Saved {values.Count - missing.Count} economy settings to {mission}\\db\\globals.xml (backup: {Path.GetFileName(bak)})");
+        }
+        if (missing.Count > 0) log.Add($"Not in your globals.xml, so left out: {string.Join(", ", missing)}");
+        return log;
+    }
+
     /// <summary>The cfgeconomycore type for a loot file name.</summary>
     public static string EconomyType(string fileName) => fileName.ToLowerInvariant() switch
     {
@@ -59,12 +92,16 @@ public static class ModFiles
         _ => "types",
     };
 
-    /// <summary>Undoes the mod maker's edits to the server: restores the newest backups of serverDZ.cfg and cfgeconomycore.xml.</summary>
+    /// <summary>Undoes the mod maker's edits to the server: restores the newest backups of serverDZ.cfg, cfgeconomycore.xml and globals.xml.</summary>
     public static List<string> RestoreServerBackups(string serverDir, string? mission)
     {
         var log = new List<string>();
         var files = new List<string> { Path.Combine(serverDir, "serverDZ.cfg") };
-        if (!string.IsNullOrWhiteSpace(mission)) files.Add(Path.Combine(serverDir, "mpmissions", mission, "cfgeconomycore.xml"));
+        if (!string.IsNullOrWhiteSpace(mission))
+        {
+            files.Add(Path.Combine(serverDir, "mpmissions", mission, "cfgeconomycore.xml"));
+            files.Add(Path.Combine(serverDir, "mpmissions", mission, "db", "globals.xml"));
+        }
         foreach (var f in files)
         {
             var restored = ConfigPatcher.RestoreLatestBackup(f);
@@ -127,11 +164,17 @@ public static class ModFiles
             log.Add($"Copied key {Path.GetFileName(k)} to the server's keys folder");
         }
 
-        // loot files: everything in build\server except the hand-install helpers
+        // central economy files from build\server (not the hand-install helpers or globals_changes.xml)
         var serverFiles = Directory.Exists(Path.Combine(buildDir, "server"))
             ? Directory.GetFiles(Path.Combine(buildDir, "server"), "*.xml")
-                .Where(f => !Path.GetFileName(f).Contains("snippet", StringComparison.OrdinalIgnoreCase)).ToList()
+                .Where(f => CeFiles.Contains(Path.GetFileName(f))).ToList()
             : new List<string>();
+        var globalsFile = Path.Combine(buildDir, "server", "globals_changes.xml");
+        if (File.Exists(globalsFile))
+        {
+            if (string.IsNullOrWhiteSpace(mission)) log.Add("Economy settings were not saved: pick a mission folder first.");
+            else log.AddRange(ApplyGlobals(serverDir, mission, File.ReadAllText(globalsFile)));
+        }
         if (serverFiles.Count > 0)
         {
             if (string.IsNullOrWhiteSpace(mission))

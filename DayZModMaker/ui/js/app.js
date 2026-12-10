@@ -8,7 +8,7 @@
   const assets = new Map(); // asset path -> Uint8Array
   const ui = { sec: 'mod', item: 0, ov: 0, rec: 0, file: '',
     mapTool: 'move', mapCls: '', mapRmCls: '', mapRmR: 3, mapClearR: 30, mapZoneR: 100, mapView: {}, mapViewFor: '', mapSel: null };
-  const STORE_DOC = 'dzmm.doc.v1', STORE_TYPES = 'dzmm.types.v1';
+  const STORE_DOC = 'dzmm.doc.v1', STORE_TYPES = 'dzmm.types.v1', STORE_EVENTS = 'dzmm.events.v1';
   let P = load();
   let last = null;
   let lootDb = null; // a loaded types.xml: { file, list, map }
@@ -101,6 +101,7 @@
     out.features.zones.list = out.features.zones.list.map((z) => withDefaults({ name: '', pos: '', radius: 100 }, z));
     out.removals = out.removals.map((r) => withDefaults({ type: '', pos: '', radius: 30 }, r));
     out.modded.mods = out.modded.mods.map((m) => withDefaults({ name: '', id: '', client: true, on: true }, m));
+    out.vehicles = out.vehicles.map((v) => withDefaults({ type: '', pos: '', ori: '0', parts: '' }, v));
     return out;
   }
   function load() {
@@ -333,6 +334,13 @@
   }
 
   // ------------------------------------------------------------ sections
+  // the menu, in groups; each page: [id, label, count or '!' shown next to it]
+  const NAV_GROUPS = [
+    ['Mod', ['mod', 'items', 'tweaks', 'crafting', 'scripts', 'assets']],
+    ['Server', ['gameplay', 'loadout', 'vehicles', 'admin', 'loot', 'events', 'server', 'modded']],
+    ['Map', ['world']],
+    ['Finish', ['build', 'test']],
+  ];
   const SECTIONS = [
     ['mod', 'Mod details', () => ''],
     ['items', 'New items', () => P.items.length],
@@ -343,9 +351,13 @@
     ['gameplay', 'Gameplay', () => {
       const f = P.features;
       return [f.noStamina, f.noVitals, f.killfeed, f.joinLeave, f.baseNoDamage, f.tentsNoDamage, f.weather !== 'dynamic', f.time.mode !== 'normal',
-        f.restart.enabled, f.zones.enabled, f.welcome.enabled, f.broadcast.enabled].filter(Boolean).length || '';
+        f.restart.enabled, f.zones.enabled, f.welcome.enabled, f.broadcast.enabled, f.airdrop.enabled].filter(Boolean).length || '';
     }],
-    ['server', 'Server settings', () => G.SERVER_SETTINGS.filter(([k, t]) => G.cfgValue(t, P.server[k]) != null).length || ''],
+    ['vehicles', 'Vehicles', () => P.vehicles.length || ''],
+    ['admin', 'Admin tools', () => (P.admin.enabled ? G.adminIds(P).length || '!' : '')],
+    ['events', 'Events', () => Object.keys(P.events).length || ''],
+    ['server', 'Server settings', () => (G.SERVER_SETTINGS.filter(([k, t]) => G.cfgValue(t, P.server[k]) != null).length +
+      G.GLOBALS.filter((g) => String(P.globals[g.name] ?? '').trim() !== '').length) || ''],
     ['modded', 'Modded server', () => (P.modded.enabled ? P.modded.mods.filter((m) => m.on !== false && String(m.name).trim()).length || 'on' : '')],
     ['world', 'Map editor', () => P.objects.length + P.removals.length || ''],
     ['scripts', 'Custom code', () => ['game', 'world', 'mission'].filter((k) => P.scripts[k].trim()).length || ''],
@@ -580,6 +592,7 @@
           ${fld('Message', 'features.welcome.text', f.welcome.text, { area: 1, wide: 1, hint: '<code>{name}</code> becomes the player\'s name.' })}
         </div>` : ''}
       </div>
+      ${airdropCard()}
       <div class="card"><h3>Server messages</h3>
         ${chk('features.broadcast.enabled', f.broadcast.enabled, 'Show rotating messages to everyone', 'Rules, Discord link, restart times…', true)}
         ${f.broadcast.enabled ? `<div class="grid two">
@@ -673,11 +686,208 @@
         <div class="row">${DESKTOP ? `<button data-act="cfg-load" ${ok ? '' : 'disabled'}>Load from my server</button><button class="primary" data-act="cfg-save" ${ok ? '' : 'disabled'}>Save to my server</button>` : ''}<button class="small ghost" data-act="cfg-clear">Clear all</button></div>
         ${DESKTOP && !ok ? '<p class="hint" style="margin-top:8px">Set your DayZ Server folder on <b>Test in DayZ</b> to load and save directly.</p>' : ''}
       </div>
+      ${economyCard()}
       <div class="card"><h3>Tips</h3><ul class="hint" style="margin:0;padding-left:20px">
         <li>Day speed <b>4</b> makes a full in-game day last 6 real hours. Night speed multiplies on top, so <b>4</b> and <b>8</b> give short nights.</li>
         <li>"Keep time across restarts" stops the clock jumping back to the start time after each restart.</li>
         <li>For always-day, pair <b>Time of day: Always the same time</b> on the Gameplay page with a slow day speed.</li>
       </ul></div>`;
+  };
+
+  // ------------------------------------------------------------ airdrops (Gameplay page)
+  function airdropCard() {
+    const a = P.features.airdrop;
+    const pts = G.dropPoints(a.points).length;
+    return `<div class="card"><h3>Airdrops</h3>
+      ${chk('features.airdrop.enabled', a.enabled, 'Drop supply crates', 'On a timer, a crate full of loot lands at one of your drop points with red smoke, and everyone is told where.', true)}
+      ${a.enabled ? `<div class="grid two">
+        ${fld('Every (minutes)', 'features.airdrop.minutes', a.minutes, { num: 1, hint: 'Counted from when the server starts.' })}
+        ${fld('Items in each crate', 'features.airdrop.count', a.count, { num: 1, hint: 'Picked at random from the list below.' })}
+        ${fld('Crate stays (minutes)', 'features.airdrop.lifetime', a.lifetime, { num: 1 })}
+        ${fld('Crate', 'features.airdrop.container', a.container, { list: 'classList', ph: 'SeaChest', hint: 'Any container: SeaChest, WoodenCrate, Barrel_Green…' })}
+        ${fld('Announcement', 'features.airdrop.message', a.message, { wide: 1, hint: 'The drop point\'s name is added at the end.' })}
+        ${linesArea(`Drop points${pts ? ` (${pts})` : ''}`, 'features.airdrop.points', a.points, { half: 1, ph: '4600 10300 NWAF\n4950 2450 Balota airstrip', hint: 'One per line: <code>x z name</code>. Or click them on the <b>Map editor</b> with the Airdrop point tool.' })}
+        ${linesArea('What can be in a crate', 'features.airdrop.items', a.items, { half: 1, ph: 'M4A1\nMag_STANAG_30Rnd', hint: 'One class name per line. Put one twice to make it more likely.' })}
+      </div>
+      ${chk('features.airdrop.smoke', a.smoke, 'Red smoke next to the crate')}
+      <div class="row" style="margin-top:8px"><span class="hint">Fill the crate list with:</span>${Object.keys(C.AIRDROP_PRESETS).map((k) => `<button class="small" data-act="ad-preset" data-v="${esc(k)}">${esc(k)}</button>`).join('')}</div>` : ''}
+    </div>`;
+  }
+
+  // ------------------------------------------------------------ economy settings (Server settings page)
+  function economyCard() {
+    const ok = paths && paths.server.ok;
+    const fields = G.GLOBALS.map((g) => fld(g.label, 'globals.' + g.name, P.globals[g.name] ?? '', { num: 1, ph: String(g.def), hint: `<code>${g.name}</code>` })).join('');
+    return `<div class="card"><h3>Economy (globals.xml)</h3>
+      <p class="hint">From your mission's <code>db\\globals.xml</code>: how many infected and animals, login and logout timers, how long bodies and ruined items stay, flag timers. Empty boxes keep the server's value; the grey number is the game's default.</p>
+      <div class="grid two">${fields}</div>
+      <p class="hint" style="margin-top:12px">Written to <code>server/globals_changes.xml</code> in your build${DESKTOP ? '. <b>Install to my server</b> or the button below change your server\'s globals.xml (a backup is made first).' : ': change those lines in your server\'s globals.xml.'}</p>
+      <div class="row">${DESKTOP ? `<button data-act="glob-load" ${ok ? '' : 'disabled'}>Load from my server</button><button class="primary" data-act="glob-save" ${ok ? '' : 'disabled'}>Save to my server</button>` : ''}<button class="small ghost" data-act="glob-clear">Clear all</button></div>
+    </div>`;
+  }
+
+  // ------------------------------------------------------------ vehicles
+  const vehName = (t) => { const v = G.VEHICLES.find((x) => x.type.toLowerCase() === String(t || '').trim().toLowerCase()); return v ? v.name : ''; };
+  const vehPreset = (t) => G.VEHICLES.find((x) => x.type.toLowerCase() === String(t || '').trim().toLowerCase());
+  const yawOf = (ori) => { const n = Number(String(ori ?? '').trim().split(/[\s,]+/)[0]); return Number.isFinite(n) ? n : 0; };
+  const vehList = () => `<datalist id="vehList">${G.VEHICLES.map((v) => `<option value="${v.type}">${esc(v.name)}</option>`).join('')}</datalist>`;
+  function showOnMap(kind, i) {
+    const m = mapMarkers().find((x) => x.kind === kind && x.i === i);
+    if (!m) return toast('Give it a position first (x z)');
+    ui.mapSel = { kind, i };
+    ui.mapView = { scale: Math.max(ui.mapView.scale || 0, 0.6), cx: m.x, cz: m.z };
+    ui.mapViewFor = picKey();
+    go('world');
+  }
+  R.vehicles = () => {
+    const rows = P.vehicles.map((v, n) => {
+      const pre = vehPreset(v.type), own = String(v.parts || '').trim();
+      return `<tr><td><input data-k="vehicles.${n}.type" value="${esc(v.type)}" list="vehList" spellcheck="false" placeholder="OffroadHatchback" aria-label="Vehicle class name">${pre ? `<small class="hint">${esc(pre.name)}</small>` : ''}</td>
+        <td><input data-k="vehicles.${n}.pos" value="${esc(v.pos)}" spellcheck="false" placeholder="6500 2500" aria-label="Position (x z)"></td>
+        <td style="width:110px"><input type="number" step="any" data-k="vehicles.${n}.ori" value="${esc(yawOf(v.ori))}" aria-label="Facing (degrees)"></td>
+        <td><details><summary>${own ? `${G.vehicleParts(own).length} parts` : pre ? 'Every part' : 'None'}</summary>
+          <textarea class="mono" data-k="vehicles.${n}.parts" spellcheck="false" placeholder="${esc(pre ? pre.parts.join('\n') : 'Wheel x4')}" aria-label="Parts">${esc(v.parts)}</textarea></details></td>
+        <td class="rb"><button class="small ghost" data-act="veh-map" data-v="${n}" title="Show on the map" aria-label="Show on the map">⌖</button><button class="small danger" data-act="del-veh" data-v="${n}" aria-label="Remove">✕</button></td></tr>`;
+    }).join('');
+    const cmd = P.admin.enabled && P.admin.commands.car !== false;
+    return head('Vehicles', 'Ready-to-drive cars and trucks at spots you choose: every wheel, door and part fitted, and fuel, oil, coolant and brake fluid full. A minute after the server starts, each spot without one gets a new vehicle.') + vehList() +
+      `<div class="card wide"><h3>Add a vehicle</h3>
+        <div class="row">${G.VEHICLES.map((v) => `<button data-act="add-veh" data-v="${v.type}">+ ${esc(v.name)}</button>`).join('')}<span style="flex:1"></span><button class="small ghost" data-act="loot-files">${ui.lootFiles ? 'Hide' : 'Show'} your mod's files</button></div>
+        <p class="hint" style="margin-top:8px">Quickest: <b>Map editor</b> → <b>Vehicle</b>, click where it should stand, then press Q or E to turn it.</p>
+      </div>
+      <div class="card wide"><h3>Your vehicles <span class="n">${P.vehicles.length}</span></h3>
+        ${P.vehicles.length ? `<div class="scroll"><table class="vtop"><thead><tr><th>Vehicle (class name)</th><th>Position (x z)</th><th>Facing (°)</th><th>Parts</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+          <p class="hint" style="margin-top:6px">Facing: 0 = north, 90 = east. Parts: leave empty for every part; or list your own, one per line, <code>ClassName x4</code> for four. Modded vehicles work too: type their class name and list their parts.</p>`
+        : '<p class="hint">No vehicles yet. Add one above or with the Vehicle tool on the Map editor.</p>'}
+      </div>
+      <div class="card wide"><h3>Good to know</h3><ul class="hint" style="margin:0;padding-left:20px">
+        <li>Vehicles are saved like everything else, so one that's driven away stays where it's left; its spot gets a new one at the next restart.</li>
+        <li>The server's own random vehicles come from events.xml: change how many on the <b>Events</b> page.</li>
+        <li>${cmd ? 'Admins can also spawn one in front of them with <code>/car sedan</code> (Admin tools).' : 'Turn on <b>Admin tools</b> to spawn vehicles in front of you with <code>/car</code>.'}</li>
+      </ul></div>`;
+  };
+
+  // ------------------------------------------------------------ admin tools
+  function adminCountHtml() {
+    const n = G.adminIds(P).length;
+    return n ? `<b>${n}</b> admin${n > 1 ? 's' : ''}.` : '<span class="bad">No admins yet: add a Steam64 ID.</span>';
+  }
+  R.admin = () => {
+    const a = P.admin;
+    const rows = G.ADMIN_COMMANDS.map((c) => `<tr><td style="width:44px"><input type="checkbox" data-k="admin.commands.${c.id}" data-t="bool" ${a.commands[c.id] !== false ? 'checked' : ''} aria-label="${esc(c.usage)}"></td><td style="width:34%"><code>${esc(c.usage)}</code></td><td>${esc(c.what)}</td></tr>`).join('');
+    return head('Admin tools', 'Chat commands for you and your admins: heal, teleport, spawn items and cars, change the time and weather, message everyone. Type them in the game\'s chat. Only the Steam IDs you list can use them, and players don\'t need to download anything.') +
+      `<div class="card"><h3>Admins</h3>
+        ${chk('admin.enabled', a.enabled, 'Turn on admin commands', 'Runs on the server only.', true)}
+        ${a.enabled ? `${linesArea('Steam64 IDs, one per line', 'admin.ids', a.ids, { ph: '76561198012345678  me\n76561198087654321  Sam', hint: 'The 17-digit number that starts with 7656119. Find yours in Steam: your name → Account details, or on your profile page link. Anything after the number is a note.' })}
+          <p class="hint" style="margin-top:8px" id="adminCount">${adminCountHtml()}</p>` : ''}
+      </div>
+      ${a.enabled ? `<div class="card"><h3>Commands</h3>
+        <div class="scroll"><table><thead><tr><th>On</th><th>Type in chat</th><th>What it does</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="hint" style="margin-top:8px">A name can be part of a player's name when only one player matches. Positions for <code>/tp</code> are the x z numbers the Map editor shows under the mouse (or type <code>/pos</code> in game).</p>
+      </div>
+      <div class="card"><h3>Safe by design</h3><ul class="hint" style="margin:0;padding-left:20px">
+        <li>Commands check the Steam ID of whoever typed them, so changing your name to an admin's does nothing.</li>
+        <li>Every command used is written to the server's script log with the admin's name and Steam ID.</li>
+      </ul></div>` : ''}`;
+  };
+
+  // ------------------------------------------------------------ events (events.xml)
+  let evDb = null; // the server's events.xml: { file, list, map }
+  const evUi = { q: '', group: '', changed: false };
+  const EV_GROUPS = [['Vehicle', 'Vehicles'], ['Static', 'Crashes & wrecks'], ['Infected', 'Infected'], ['Animal', 'Animals'], ['', 'Other']];
+  const evGroup = (n) => (EV_GROUPS.find(([pre]) => pre && n.startsWith(pre)) || EV_GROUPS[EV_GROUPS.length - 1])[1];
+  function setEvents(text, file, fromCache) {
+    const list = G.parseEvents(text);
+    evDb = { file, list, map: new Map(list.map((e) => [e.name, e])) };
+    if (!fromCache) {
+      try { localStorage.removeItem(STORE_EVENTS); if (text.length < 1e6) localStorage.setItem(STORE_EVENTS, JSON.stringify({ file, text })); } catch (e) { /* too big to cache */ }
+    }
+  }
+  function loadCachedEvents() {
+    try {
+      const c = JSON.parse(localStorage.getItem(STORE_EVENTS) || 'null');
+      if (c && c.text) setEvents(c.text, c.file, true);
+    } catch (e) { /* no cache */ }
+  }
+  const evGet = (n) => P.events[n] || (evDb && evDb.map.get(n)) || {};
+  function evRows() {
+    const names = new Set(evDb ? evDb.list.map((e) => e.name) : []);
+    Object.keys(P.events).forEach((n) => names.add(n));
+    const q = evUi.q.trim().toLowerCase();
+    return [...names].filter((n) => {
+      if (evUi.changed && !P.events[n]) return false;
+      if (evUi.group && evGroup(n) !== evUi.group) return false;
+      if (q && !n.toLowerCase().includes(q) && !(evGet(n).children || []).some((c) => c.toLowerCase().includes(q))) return false;
+      return true;
+    }).sort((a, b) => a.localeCompare(b));
+  }
+  function evEntry(n) {
+    if (!P.events[n]) {
+      const b = evDb && evDb.map.get(n);
+      if (!b) return null;
+      P.events[n] = JSON.parse(JSON.stringify(b));
+    }
+    return P.events[n];
+  }
+  const evResetBtn = (n) => (P.events[n] ? `<button class="small ghost" data-act="ev-reset" data-v="${esc(n)}" title="Back to the server's value">Reset</button>` : '');
+  function evTable() {
+    const rows = evRows();
+    if (!rows.length) return '<p class="hint">Nothing matches.</p>';
+    const num = (n, f, v, orig) => {
+      const diff = orig != null && v != null && Number(orig) !== Number(v);
+      return `<input type="number" step="1" data-ev="${esc(n)}" data-f="${f}" value="${v ?? ''}" aria-label="${f} of ${esc(n)}" class="${diff ? 'chg' : ''}" ${diff ? `title="Server's value: ${orig}"` : ''}>`;
+    };
+    return `<div class="scroll"><table class="loot"><thead><tr><th>Event</th><th title="How many the server keeps going">Amount</th><th title="Respawn when fewer than this">Min</th><th title="Most at once">Max</th>
+      <th title="Seconds before it despawns">Lifetime (s)</th><th title="Seconds before a new one can spawn">Restock (s)</th><th>On</th><th></th></tr></thead><tbody>
+      ${rows.map((n) => {
+        const e = evGet(n), ch = !!P.events[n], v = ch && evDb ? evDb.map.get(n) : null;
+        const kids = e.children || [];
+        return `<tr class="${ch ? 'changed' : ''}"><td><b>${esc(n)}</b><small class="hint">${esc(evGroup(n))}${kids.length ? ' · ' + esc(kids.slice(0, 3).join(', ')) + (kids.length > 3 ? ` +${kids.length - 3}` : '') : ''}</small></td>
+          ${['nominal', 'min', 'max', 'lifetime', 'restock'].map((f) => `<td>${num(n, f, e[f], v ? v[f] : null)}</td>`).join('')}
+          <td style="width:56px"><input type="checkbox" data-ev="${esc(n)}" data-f="active" ${Number(e.active) ? 'checked' : ''} aria-label="${esc(n)} on"></td>
+          <td class="rb">${evResetBtn(n)}</td></tr>`;
+      }).join('')}
+    </tbody></table></div><p class="hint" style="margin-top:6px">${rows.length} event${rows.length === 1 ? '' : 's'}.</p>`;
+  }
+  function refreshEvents() {
+    const t = $('#evTable');
+    if (t) t.innerHTML = evTable();
+    const c = $('#evCount');
+    if (c) c.textContent = evRows().length;
+  }
+  function evBulk(label, fn) {
+    const rows = evRows();
+    if (!rows.length) return toast('Nothing listed');
+    const n = rows.filter((name) => fn(name) !== false).length;
+    refreshEvents(); renderNav();
+    toast(`${label}: ${n} event${n === 1 ? '' : 's'} changed`);
+  }
+  R.events = () => {
+    const h = head('Events', 'Events spawn what isn\'t regular loot: vehicles, helicopter crashes, police and military wrecks, infected hordes, animals and more. Load your server\'s events.xml, change the numbers, and your mod\'s events.xml overrides just the events you change.');
+    const n = Object.keys(P.events).length;
+    const loadBtns = DESKTOP
+      ? `<button data-act="ev-server" ${paths && paths.server.ok ? '' : 'disabled title="Set your DayZ Server folder on Test in DayZ first"'}>${evDb ? 'Reload' : 'Load'} from my server</button><button data-act="ev-pick">Open an events.xml…</button>`
+      : '<button data-act="ev-pick">Open events.xml…</button>';
+    const file = '<input type="file" id="evFile" accept=".xml,text/xml" data-on="evfile" hidden>';
+    const filesBtn = `<button class="small ghost" data-act="loot-files">${ui.lootFiles ? 'Hide' : 'Show'} your mod's files</button>`;
+    const src = evDb
+      ? `<p class="hint">${evDb.list.length} events from <code>${esc(evDb.file)}</code>. ${n} changed.</p>`
+      : `<p class="hint">Load an events.xml to see every event. It's in your server's <code>mpmissions\\&lt;mission&gt;\\db</code> folder.${n ? ` Your project already changes ${n} event${n > 1 ? 's' : ''}:` : ''}</p>`;
+    if (!evDb && !n) return h + `<div class="card wide"><h3>Events</h3>${src}<div class="row">${loadBtns}</div>${file}</div>`;
+    return h + `<div class="card wide"><h3>Events</h3>${src}<div class="row">${loadBtns}${filesBtn}</div>${file}
+      <div class="row" style="margin:14px 0 6px">
+        <input type="search" data-on="evq" value="${esc(evUi.q)}" placeholder="Search events or what they spawn" aria-label="Search events" spellcheck="false" style="flex:1;min-width:180px">
+        <select data-on="evgroup" aria-label="Kind of event" style="width:auto"><option value="">All kinds</option>${EV_GROUPS.map(([, g]) => `<option ${g === evUi.group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>
+        <label class="check" style="padding:0"><input type="checkbox" data-on="evchanged" ${evUi.changed ? 'checked' : ''}><span>Only changed</span></label>
+      </div>
+      <div id="evTable">${evTable()}</div></div>
+      <div class="card wide"><h3>Change everything listed</h3>
+        <p class="hint">Applies to the <b id="evCount">${evRows().length}</b> events that match your search and filter. Pick "Vehicles" above to change every kind of car at once. Undo with Ctrl+Z.</p>
+        <div class="row end">
+          <label class="field" style="width:150px"><span>Multiply amount by</span><input id="evMul" type="number" step="any" value="2"></label><button data-act="ev-mul">Apply</button>
+          <button data-act="ev-on" style="margin-left:12px">Turn them on</button><button data-act="ev-off">Turn them off</button><button class="danger" data-act="ev-reset-all">Undo my changes to them</button>
+        </div>
+      </div>`;
   };
 
   // ------------------------------------------------------------ map editor
@@ -697,11 +907,18 @@
     removal: { list: () => P.removals, key: (i) => `removals.${i}.pos`, name: 'Removal', xyz: true },
     zone: { list: () => P.features.zones.list, key: (i) => `features.zones.list.${i}.pos`, name: 'Safe zone' },
     point: { list: () => P.loadout.points || (P.loadout.points = []), key: (i) => `loadout.points.${i}`, name: 'Spawn point' },
+    vehicle: { list: () => P.vehicles, key: (i) => `vehicles.${i}.pos`, name: 'Vehicle', ori: (i) => `vehicles.${i}.ori` },
+    // airdrop points are "x z name" lines: moving one keeps its name
+    drop: { list: () => P.features.airdrop.points, key: (i) => `features.airdrop.points.${i}`, name: 'Airdrop point', fmt: (old, x, z) => `${x} ${z}${dropName(old) ? ' ' + dropName(old) : ''}` },
   };
+  MARK.object.ori = (i) => `objects.${i}.ori`;
+  function dropName(line) { const d = G.dropPoints([line])[0]; return d ? d.name : ''; }
   function mapMarkers() {
     const out = [];
     const add = (kind, i, pos, extra) => { const c = posXZ(pos); if (c) out.push(Object.assign({ kind, i, x: c.x, z: c.z }, extra)); };
-    P.objects.forEach((o, i) => add('object', i, o.pos, { label: o.type || 'Object' }));
+    P.objects.forEach((o, i) => add('object', i, o.pos, { label: o.type || 'Object', yaw: yawOf(o.ori) }));
+    P.vehicles.forEach((v, i) => add('vehicle', i, v.pos, { label: vehName(v.type) || v.type || 'Vehicle', yaw: yawOf(v.ori) }));
+    if (P.features.airdrop.enabled) (P.features.airdrop.points || []).forEach((l, i) => { const d = G.dropPoints([l])[0]; if (d) out.push({ kind: 'drop', i, x: d.x, z: d.z, label: d.name || 'Airdrop' }); });
     P.removals.forEach((r, i) => add('removal', i, r.pos, { r: Number(r.radius) || 0, label: r.type ? 'Remove ' + r.type : `Clear ${Number(r.radius) || 0} m` }));
     if (P.features.zones.enabled) P.features.zones.list.forEach((z, i) => add('zone', i, z.pos, { r: Number(z.radius) || 0, label: z.name || 'Safe zone' }));
     if (P.loadout.enabled) (P.loadout.points || []).forEach((p, i) => add('point', i, p, { label: 'Spawn point' }));
@@ -737,13 +954,27 @@
       if (!P.loadout.enabled) { P.loadout.enabled = true; toast('Spawn loadout turned on, so players spawn at your points'); }
       P.loadout.points = filled(P.loadout.points).concat(`${x} ${z}`);
       sel = { kind: 'point', i: P.loadout.points.length - 1 };
+    } else if (t === 'vehicle') {
+      P.vehicles.push({ type: ui.mapCar || G.VEHICLES[0].type, pos: `${x} ${z}`, ori: '0', parts: '' });
+      sel = { kind: 'vehicle', i: P.vehicles.length - 1 };
+    } else if (t === 'drop') {
+      const ad = P.features.airdrop;
+      if (!ad.enabled) { ad.enabled = true; toast('Airdrops turned on (Gameplay page)'); }
+      if (!filled(ad.items).length) ad.items = C.AIRDROP_PRESETS.Military.slice();
+      ad.points = filled(ad.points);
+      const name = String(ui.mapDropName || '').trim() || `Drop ${ad.points.length + 1}`;
+      ad.points.push(`${x} ${z} ${name}`);
+      ui.mapDropName = '';
+      const box = $('#mapOpts input');
+      if (box) box.value = '';
+      sel = { kind: 'drop', i: ad.points.length - 1 };
     }
     ui.mapSel = sel;
     mapChanged();
   }
   function mapMove(m, x, z, done) {
-    const k = MARK[m.kind].key(m.i);
-    const v = MARK[m.kind].xyz ? `${x} 0 ${z}` : `${x} ${z}`; // moved objects sit on the ground
+    const M = MARK[m.kind], k = M.key(m.i);
+    const v = M.fmt ? M.fmt(getPath(P, k), x, z) : M.xyz ? `${x} 0 ${z}` : `${x} ${z}`; // moved objects sit on the ground
     setPath(P, k, v);
     syncInputs(k, v);
     if (done) { touch(); changed(); }
@@ -766,6 +997,36 @@
     if (b) b.innerHTML = mapSelHtml();
     if (mapCtl) mapCtl.select(ui.mapSel);
   }
+  // Q / E on the map, or the turn buttons: objects and vehicles
+  function mapRotate(m, deg) {
+    const M = MARK[m.kind];
+    if (!M || !M.ori) return;
+    const k = M.ori(m.i), old = String(getPath(P, k) ?? '').trim().split(/[\s,]+/);
+    const yaw = ((Math.round((yawOf(old[0]) + deg) * 10) / 10) % 360 + 360) % 360;
+    const v = m.kind === 'object' ? [yaw, Number(old[1]) || 0, Number(old[2]) || 0].join(' ') : String(yaw);
+    setPath(P, k, v);
+    syncInputs(k, v);
+    if (mapCtl) mapCtl.draw();
+    touch(); changed();
+  }
+  // Ctrl+D or the Duplicate button: a copy 5 m east of the original
+  function mapDuplicate(m) {
+    const M = MARK[m.kind], list = M && M.list();
+    if (!list || list[m.i] === undefined) return;
+    const item = JSON.parse(JSON.stringify(list[m.i]));
+    const k = M.key(m.i), c = posXZ(getPath(P, k));
+    const nx = c ? Math.round((c.x + 5) * 10) / 10 : null;
+    let copy = item;
+    if (c) {
+      const v = M.fmt ? M.fmt(getPath(P, k), nx, c.z) : M.xyz ? `${nx} 0 ${c.z}` : `${nx} ${c.z}`;
+      if (typeof item === 'string') copy = v; else item.pos = v;
+    }
+    if (m.kind === 'zone' && copy.name) copy.name += ' (copy)';
+    list.splice(m.i + 1, 0, copy);
+    ui.mapSel = { kind: m.kind, i: m.i + 1 };
+    mapChanged();
+    toast('Duplicated: drag the copy into place');
+  }
   function mapGo() {
     const c = posXZ($('#mapGo').value);
     if (!c || !mapCtl) return toast('Type a position like 6500 2500 (x z) or 6500 10 2500 (x y z)');
@@ -779,7 +1040,8 @@
     if (ui.mapViewFor !== key) { ui.mapView = {}; ui.mapViewFor = key; }
     mapCtl = DZMap.mount(cv, {
       size: mapSize, view: ui.mapView, image: mapImages[key] || null, markers: mapMarkers, tool: mapTool,
-      onPlace: mapPlace, onMove: mapMove, onSelect: mapSelect, onDelete: mapDelete,
+      onPlace: mapPlace, onMove: mapMove, onSelect: mapSelect, onDelete: mapDelete, onRotate: mapRotate, onDuplicate: mapDuplicate,
+      onMeasure: (d) => { const el = $('#mapDist'); if (el) el.textContent = d == null ? 'Click a start point, then an end point.' : `Distance: ${d >= 1000 ? (d / 1000).toFixed(2) + ' km' : Math.round(d) + ' m'}`; },
       onHover: (x, z) => { const el = $('#mapXY'); if (el) el.textContent = `x ${x.toFixed(1)}   z ${z.toFixed(1)}`; },
     });
     if (ui.mapSel) mapCtl.select(ui.mapSel);
@@ -794,12 +1056,15 @@
   }
 
   const MAP_TOOLS = [
-    ['move', 'Move', 'Drag the map to look around, scroll to zoom. Drag a marker to move it, click it to edit it below; Delete removes it.'],
+    ['move', 'Move', 'Drag the map to look around, scroll to zoom. Drag a marker to move it, click it to edit it below. Selected: Q / E turn it (Shift for 1°), Ctrl+D duplicates it, Delete removes it.'],
     ['place', 'Place object', 'Click the map to place this object, then drag it into the right spot. It spawns on the ground every time the server starts.'],
     ['remove', 'Remove object', 'Click on a map building, tree, rock or wreck to take it away. Needs its class name: DayZ Editor shows it when you select the object.'],
     ['clear', 'Clear area', 'Click to clear every tree, bush, rock and building in a circle, for a base, a trader or a race track.'],
     ['zone', 'Safe zone', 'Click to add a safe zone. Drag it to move it; set its size below.'],
     ['point', 'Spawn point', 'Click to add a place where fresh players spawn.'],
+    ['vehicle', 'Vehicle', 'Click to park a ready-to-drive vehicle there. Press Q or E to turn it; the white line shows which way it faces.'],
+    ['drop', 'Airdrop point', 'Click to add a place where supply crates can land. Its name is in the announcement players see.'],
+    ['measure', 'Measure', 'Click two points to see how far apart they are. Esc clears it.'],
   ];
   function mapOptsHtml() {
     const t = mapTool();
@@ -807,7 +1072,10 @@
     const opts = t === 'place' ? inp('mapCls', 'Object to place', ui.mapCls, { ph: 'Land_Mil_Tent_Big1_1' })
       : t === 'remove' ? inp('mapRmCls', 'Class name to remove', ui.mapRmCls, { ph: 'Land_House_1W01' }) + inp('mapRmR', 'Search radius (m)', ui.mapRmR, { num: 1, w: '150px' })
         : t === 'clear' ? inp('mapClearR', 'Radius (m)', ui.mapClearR, { num: 1, w: '150px' })
-          : t === 'zone' ? inp('mapZoneR', 'Radius (m)', ui.mapZoneR, { num: 1, w: '150px' }) : '';
+          : t === 'zone' ? inp('mapZoneR', 'Radius (m)', ui.mapZoneR, { num: 1, w: '150px' })
+            : t === 'vehicle' ? `<label class="field" style="width:240px"><span>Vehicle</span><select data-on="mapopt" data-f="mapCar">${G.VEHICLES.map((v) => `<option value="${v.type}" ${(ui.mapCar || G.VEHICLES[0].type) === v.type ? 'selected' : ''}>${esc(v.name)} (${v.type})</option>`).join('')}</select></label>`
+              : t === 'drop' ? `<label class="field" style="flex:1 1 260px;max-width:420px"><span>Name (in the announcement)</span><input data-on="mapopt" data-f="mapDropName" value="${esc(ui.mapDropName || '')}" spellcheck="false" placeholder="Green Mountain"></label>`
+                : t === 'measure' ? '<p class="hint" id="mapDist" style="margin:0;font-weight:600">Click a start point, then an end point.</p>' : '';
     return `${opts ? `<div class="row end">${opts}</div>` : ''}<p class="hint" style="margin:6px 0 0">${MAP_TOOLS.find((x) => x[0] === t)[2]}</p>`;
   }
   function mapSelHtml() {
@@ -824,10 +1092,16 @@
     } else if (s.kind === 'zone') {
       const k = `features.zones.list.${i}`, z = P.features.zones.list[i];
       body = fld('Name', k + '.name', z.name) + fld('Centre (x z)', k + '.pos', z.pos) + fld('Radius (m)', k + '.radius', z.radius, { num: 1 });
+    } else if (s.kind === 'vehicle') {
+      const k = `vehicles.${i}`, v = P.vehicles[i];
+      body = fld('Vehicle (class name)', k + '.type', v.type, { list: 'vehList' }) + fld('Position (x z)', k + '.pos', v.pos) + fld('Facing (°, 0 = north)', k + '.ori', yawOf(v.ori), { num: 1 });
+    } else if (s.kind === 'drop') {
+      body = fld('Position and name (x z name)', `features.airdrop.points.${i}`, P.features.airdrop.points[i]);
     } else {
       body = fld('Position (x z)', `loadout.points.${i}`, P.loadout.points[i]);
     }
-    return `<div class="row" style="justify-content:space-between;margin-bottom:8px"><b>${MARK[s.kind].name} ${i + 1}</b><button class="small danger" data-act="map-del">Delete</button></div><div class="grid">${body}</div>`;
+    const turn = MARK[s.kind].ori ? '<button class="small" data-act="map-rot" data-v="-15" title="Q">⟲ 15°</button><button class="small" data-act="map-rot" data-v="15" title="E">⟳ 15°</button>' : '';
+    return `<div class="row" style="justify-content:space-between;margin-bottom:8px"><b>${MARK[s.kind].name} ${i + 1}</b><span class="row" style="gap:6px">${turn}<button class="small" data-act="map-dup" title="Ctrl+D">Duplicate</button><button class="small danger" data-act="map-del">Delete</button></span></div><div class="grid">${body}</div>`;
   }
   function mapTablesHtml() {
     const show = (kind, n) => `<button class="small ghost" data-act="map-show" data-v="${kind}:${n}" title="Show on the map" aria-label="Show on the map">⌖</button>`;
@@ -860,13 +1134,13 @@
 
   R.world = () => {
     const key = picKey(), pic = !!mapImages[key];
-    return head('Map editor', 'Change the map itself: place buildings and props, remove trees, rocks and buildings that are in the way, and drag safe zones and spawn points around. Everything is applied each time the server starts, so the map files stay untouched.') +
+    return head('Map editor', 'Change the map itself: place buildings and props, remove trees, rocks and buildings that are in the way, park vehicles, and drag safe zones, spawn points and airdrop points around. Everything is applied each time the server starts, so the map files stay untouched.') + vehList() +
     `<div class="card wide"><div class="row end">${mapSelectHtml()}<button class="small ghost" data-act="loot-files" style="margin-left:auto">${ui.lootFiles ? 'Hide' : 'Show'} your mod's files</button></div>
       <div class="tools" role="toolbar" aria-label="Map tools">${MAP_TOOLS.map(([id, label]) => `<button class="small" data-act="map-tool" data-v="${id}" aria-pressed="${mapTool() === id}">${label}</button>`).join('')}</div>
       <div id="mapOpts">${mapOptsHtml()}</div>
       <div class="mapwrap">
         <canvas id="mapCanvas" tabindex="0" aria-label="Map of ${esc(mapInfo().name)}. Scroll to zoom, drag to move, arrow keys to pan." style="cursor:${mapTool() === 'move' ? 'grab' : 'crosshair'}"></canvas>
-        <div class="maplegend"><span><i class="lg-obj"></i>Placed</span><span><i class="lg-rm"></i>Removed</span><span><i class="lg-zone"></i>Safe zone</span><span><i class="lg-pt"></i>Spawn point</span></div>
+        <div class="maplegend"><span><i class="lg-obj"></i>Placed</span><span><i class="lg-rm"></i>Removed</span><span><i class="lg-zone"></i>Safe zone</span><span><i class="lg-pt"></i>Spawn point</span><span><i class="lg-veh"></i>Vehicle</span><span><i class="lg-drop"></i>Airdrop</span></div>
         <div class="mapxy" id="mapXY">x –   z –</div>
       </div>
       <div class="row" style="margin-top:10px">
@@ -878,13 +1152,14 @@
       </div>
       ${pic ? '' : `<p class="hint" style="margin-top:6px">A picture of the whole ${esc(mapInfo().name)} map (top-down, north up, edge to edge) makes placing easy. Any map screenshot works; it stays on this PC.</p>`}
       <div id="mapSel" class="mapsel">${mapSelHtml()}</div>
-      <p class="hint" style="margin:10px 0 0">Safe zones (Gameplay page) and spawn points (Spawn loadout page) show on the map while they are turned on. Positions are in metres: x west to east, z south to north, the same as iZurvive, admin tools and DayZ Editor.</p>
+      <p class="hint" style="margin:10px 0 0">Safe zones and airdrop points (Gameplay page) and spawn points (Spawn loadout page) show on the map while they are turned on. Positions are in metres: x west to east, z south to north, the same as iZurvive, admin tools and DayZ Editor.</p>
     </div>
     <div id="mapTables">${mapTablesHtml()}</div>
     <div class="card wide"><h3>Import from DayZ Editor</h3>
       <p class="hint">Build in DayZ Editor, then <b>File → Export</b>. Paste an init.c or .json export for placed objects. For removed map objects, paste the .json export (its <code>DeletedObjects</code>) or lines like <code>Land_House_1W01 6560 6 2440</code>.</p>
       <textarea id="importText" class="mono" style="min-height:120px" placeholder='SpawnObject("Land_Mil_Tent_Big1_1", "6560 6 2440", "0 0 0");'></textarea>
-      <div class="row" style="margin-top:8px"><button data-act="import-obj">Import placed objects</button><button data-act="import-rm">Import removed objects</button></div>
+      <div class="row" style="margin-top:8px"><button data-act="import-obj">Import placed objects</button><button data-act="import-rm">Import removed objects</button>
+        <span style="flex:1"></span><button data-act="map-initc">Copy placed objects as init.c</button></div>
     </div>`;
   };
 
@@ -1027,7 +1302,7 @@
 
   R.build = () => {
     const r = gen();
-    const summary = `<p><b>${P.items.length}</b> new items · <b>${P.overrides.length}</b> vanilla changes · <b>${P.recipes.length}</b> recipes · <b>${P.objects.length}</b> world objects · <b>${r.pboFiles.length}</b> files in the PBO</p>
+    const summary = `<p><b>${P.items.length}</b> new items · <b>${P.overrides.length}</b> vanilla changes · <b>${P.recipes.length}</b> recipes · <b>${P.objects.length}</b> world objects${P.vehicles.length ? ` · <b>${P.vehicles.length}</b> vehicles` : ''}${Object.keys(P.events).length ? ` · <b>${Object.keys(P.events).length}</b> events` : ''} · <b>${r.pboFiles.length}</b> files in the PBO</p>
         <p>Start the server with <code>${esc(r.launch)}</code>${r.client ? ' and players load the mod too.' : '. This mod only runs on the server; players don\'t need to download it.'}</p>`;
     if (!DESKTOP) {
       return head('Build & export', 'You get a zip with a ready @mod folder (packed .pbo), the editable source, server loot files, signing scripts and step-by-step instructions.') +
@@ -1133,15 +1408,19 @@
   // ------------------------------------------------------------ render
   const nav = $('#nav'), editor = $('#editor');
   function renderNav() {
-    nav.innerHTML = SECTIONS.filter((s) => DESKTOP || s[0] !== 'test').map(([id, label, n]) => {
+    const btn = ([id, label, n]) => {
       const c = n();
       return `<button data-sec="${id}" aria-current="${ui.sec === id}">${label}${c !== '' && c !== 0 ? `<span class="n ${c === '!' ? 'bad' : ''}">${c}</span>` : ''}</button>`;
+    };
+    nav.innerHTML = NAV_GROUPS.map(([group, ids]) => {
+      const list = ids.filter((id) => DESKTOP || id !== 'test').map((id) => SECTIONS.find((s) => s[0] === id)).filter(Boolean);
+      return list.length ? `<div class="navh">${group}</div>${list.map(btn).join('')}` : '';
     }).join('');
   }
   function renderEditor() {
     const y = window.scrollY;
     // the loot table, the map and the mods list get the file preview's space
-    document.body.classList.toggle('wide', (ui.sec === 'loot' || ui.sec === 'world' || ui.sec === 'modded') && !ui.lootFiles);
+    document.body.classList.toggle('wide', ['loot', 'world', 'modded', 'events', 'vehicles'].includes(ui.sec) && !ui.lootFiles);
     editor.innerHTML = R[ui.sec]();
     window.scrollTo(0, y);
     bindDrop();
@@ -1270,6 +1549,78 @@
       $('#mapCanvas').scrollIntoView({ block: 'center', behavior: 'smooth' });
     },
     'map-del': () => { if (ui.mapSel) mapDelete(ui.mapSel); },
+    'map-rot': (v) => { if (ui.mapSel) mapRotate(ui.mapSel, Number(v)); },
+    'map-dup': () => { if (ui.mapSel) mapDuplicate(ui.mapSel); },
+    'map-initc': async () => {
+      const text = G.objectsInitC(P.objects);
+      if (!text) return toast('No placed objects with a class name and position');
+      $('#importText').value = text;
+      try { await navigator.clipboard.writeText(text); toast('Copied: paste it into DayZ Editor (File → Import) or a mission\'s init.c'); } catch (e) { toast('It\'s in the box below: select it and press Ctrl+C'); }
+    },
+    // vehicles
+    'add-veh': (v) => { P.vehicles.push({ type: v, pos: '', ori: '0', parts: '' }); renderEditor(); const b = editor.querySelectorAll('[data-k$=".pos"]'); if (b.length) b[b.length - 1].focus(); },
+    'del-veh': (v) => { P.vehicles.splice(+v, 1); renderEditor(); },
+    'veh-map': (v) => showOnMap('vehicle', +v),
+    // airdrops
+    'ad-preset': (v) => { P.features.airdrop.items = C.AIRDROP_PRESETS[v].slice(); renderEditor(); toast(`Crates now hold ${v.toLowerCase()} loot`); },
+    // events
+    'ev-server': async () => {
+      const r = await act(() => call('loot.readTypes', { name: 'events.xml' }));
+      if (!r) return;
+      try { setEvents(r.text, r.file); } catch (err) { return notify(err.message, 'e'); }
+      renderEditor(); renderNav();
+      toast(`Loaded ${evDb.list.length} events`);
+    },
+    'ev-pick': async () => {
+      if (!DESKTOP) return $('#evFile').click();
+      const r = await act(() => call('loot.readTypes', { name: 'events.xml', pick: true }));
+      if (!r) return;
+      try { setEvents(r.text, r.file); } catch (err) { return notify(err.message, 'e'); }
+      renderEditor(); renderNav();
+      toast(`Loaded ${evDb.list.length} events`);
+    },
+    'ev-reset': (v) => { delete P.events[v]; refreshEvents(); },
+    'ev-mul': () => {
+      const x = Number($('#evMul').value);
+      if (!(x >= 0)) return toast('Type a number, e.g. 2 or 0.5');
+      evBulk(`Amount × ${x}`, (n) => {
+        const e = evGet(n);
+        const scaled = (f) => (e[f] == null ? null : Math.round(Number(e[f]) * x));
+        const nominal = scaled('nominal'), max = scaled('max');
+        const min = e.min == null ? null : Math.min(nominal ?? Infinity, scaled('min'));
+        if (nominal === e.nominal && min === e.min && max === e.max) return false;
+        if (!evEntry(n)) return false;
+        Object.assign(P.events[n], { nominal, min, max: max == null ? null : Math.max(max, nominal ?? 0) });
+      });
+    },
+    'ev-on': () => evBulk('Turned on', (n) => { if (Number(evGet(n).active) === 1 || !evEntry(n)) return false; P.events[n].active = 1; }),
+    'ev-off': () => evBulk('Turned off', (n) => { if (Number(evGet(n).active) === 0 || !evEntry(n)) return false; P.events[n].active = 0; }),
+    'ev-reset-all': () => evBulk('Reset', (n) => { if (!P.events[n]) return false; delete P.events[n]; }),
+    // economy settings
+    'glob-load': async () => {
+      const r = await act(() => call('loot.readTypes', { name: 'globals.xml' }));
+      if (!r) return;
+      const vars = {};
+      for (const m of r.text.matchAll(/<var\s+name\s*=\s*"([A-Za-z0-9_]+)"[^>]*?value\s*=\s*"([^"]*)"/g)) vars[m[1].toLowerCase()] = m[2];
+      let n = 0;
+      G.GLOBALS.forEach((g) => { const v = vars[g.name.toLowerCase()]; if (v !== undefined) { P.globals[g.name] = v; n++; } });
+      renderEditor(); renderNav(); touch(); changed();
+      toast(n ? `Loaded ${n} economy settings from globals.xml` : 'No economy settings found in that globals.xml');
+    },
+    'glob-save': async () => {
+      const values = {};
+      G.GLOBALS.forEach((g) => {
+        const v = Number(P.globals[g.name]);
+        if (String(P.globals[g.name] ?? '').trim() === '' || !Number.isFinite(v)) return;
+        values[g.name] = g.type === 0 ? String(Math.round(v)) : String(Math.round(v * 1e6) / 1e6);
+      });
+      const n = Object.keys(values).length;
+      if (!n) return toast('Fill in at least one economy setting first');
+      if (!(await ask(`Write ${n} economy setting${n > 1 ? 's' : ''} into your server's globals.xml? A backup is made first.`))) return;
+      const res = await runStep('server.writeGlobals', { values }, false);
+      if (res) toast(res[0]);
+    },
+    'glob-clear': async () => { if (await ask('Clear all economy settings in this project?')) { P.globals = {}; renderEditor(); renderNav(); touch(); changed(); } },
     'map-pic': () => $('#mapPic').click(),
     'map-pic-del': async () => {
       const key = picKey();
@@ -1467,7 +1818,7 @@
     'logs', 'convert', 'del-item', 'clear-obj', 'loot-server', 'loot-pick', 'loot-files', 'loot-page', 'loot-mul', 'loot-life', 'loot-off', 'loot-reset-all',
     'cfg-load', 'cfg-save', 'cfg-clear', 'stop-server', 'restore-server', 'quick', 'quick-join', 'quick-cancel', 'publish', 'associate',
     'clear-rm', 'map-tool', 'map-fit', 'map-go', 'map-show', 'map-del', 'map-pic', 'map-pic-del', 'mod-link', 'ws-find', 'show-file',
-    'srv-setup', 'srv-start', 'srv-play']);
+    'srv-setup', 'srv-start', 'srv-play', 'map-initc', 'veh-map', 'ev-server', 'ev-pick', 'glob-load', 'glob-save', 'glob-clear']);
 
   editor.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
@@ -1486,8 +1837,25 @@
       renderNav(); touch(); changed();
       return;
     }
+    if (el.dataset.ev) {
+      const e = evEntry(el.dataset.ev);
+      if (!e) return;
+      const f = el.dataset.f;
+      e[f] = el.type === 'checkbox' ? (el.checked ? 1 : 0) : el.value === '' ? null : Number(el.value);
+      const tr = el.closest('tr');
+      tr.classList.add('changed');
+      tr.querySelector('.rb').innerHTML = evResetBtn(el.dataset.ev);
+      renderNav(); touch(); changed();
+      return;
+    }
     const on = el.dataset.on;
     if (on === 'basefilter') return filterBases(el);
+    if (on === 'evq' || on === 'evgroup' || on === 'evchanged') {
+      if (on === 'evq') evUi.q = el.value;
+      else if (on === 'evgroup') evUi.group = el.value;
+      else evUi.changed = el.checked;
+      return refreshEvents();
+    }
     if (on === 'lootq' || on === 'lootcat' || on === 'lootusage' || on === 'lootchanged') {
       if (on === 'lootq') lootUi.q = el.value;
       else if (on === 'lootcat') lootUi.cat = el.value;
@@ -1512,6 +1880,7 @@
     } else v = el.value;
     setPath(P, k, v);
     if (ui.sec === 'world' && el.type !== 'checkbox') { syncInputs(k, v, el); if (mapCtl) mapCtl.draw(); }
+    if (ui.sec === 'admin' && k === 'admin.ids') { const c = editor.querySelector('#adminCount'); if (c) c.innerHTML = adminCountHtml(); }
     if (el.dataset.rr) renderEditor();
     else if (el.dataset.rl) renderList();
     touch();
@@ -1546,6 +1915,15 @@
       if (m.id !== 'custom') { P.world.mission = m.mission; P.world.size = m.size; }
       ui.mapSel = null;
       renderEditor(); touch(); changed();
+    } else if (el.dataset.on === 'evfile') {
+      const f = el.files[0];
+      el.value = '';
+      if (!f) return;
+      f.text().then((t) => {
+        try { setEvents(t, f.name); } catch (err) { return toast(err.message); }
+        renderEditor(); renderNav();
+        toast(`Loaded ${evDb.list.length} events`);
+      });
     } else if (el.dataset.on === 'mappic') {
       const f = el.files[0];
       el.value = '';
@@ -1820,6 +2198,7 @@
 
   async function start() {
     loadCachedTypes();
+    loadCachedEvents();
     resetHistory();
     if (DESKTOP) {
       document.documentElement.classList.add('desktop');

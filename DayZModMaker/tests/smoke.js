@@ -135,6 +135,41 @@ ms.modded.mods.push({ name: '@CF', client: true, on: true }, { name: 'No At', cl
 const bad = G.generate(ms, new Map()).errors.join(' | ');
 assert(bad.includes('(@CF): this folder is in the list twice') && bad.includes('(No At): folder names start with @') && bad.includes("your own mod"), 'modded validation: ' + bad);
 
+// vehicles, airdrops, admin commands, events and economy settings
+const vp = C.TEMPLATES['Vehicles, airdrops & admin']();
+vp.admin.ids = ['76561198000000001  my main', 'nope'];
+vp.vehicles.push({ type: 'OffroadHatchback', pos: '100 200', ori: '0 0 0', parts: 'HatchbackWheel x2\nCarBattery' }, { type: 'bad car', pos: '', parts: '' });
+const evText = '<events>\n<event name="VehicleCivilianSedan">\n<nominal>8</nominal>\n<min>5</min>\n<max>11</max>\n<lifetime>300</lifetime>\n<restock>0</restock>\n<active>1</active>\n<children><child type="CivilianSedan"/></children>\n</event>\n<event name="StaticHeliCrash"><nominal>3</nominal><min>1</min><max>3</max></event>\n</events>';
+const evs = G.parseEvents(evText);
+assert(evs.length === 2 && evs[0].nominal === 8 && evs[0].children.join() === 'CivilianSedan' && evs[1].lifetime === null, 'parseEvents');
+let threw = false; try { G.parseEvents('<types/>'); } catch (e) { threw = true; }
+assert(threw, 'parseEvents with no events throws');
+vp.events = { VehicleCivilianSedan: Object.assign({}, evs[0], { nominal: 20, min: 30, max: 25 }) };
+vp.globals.TimeLogout = 'abc';
+const vr = G.generate(vp, new Map());
+const vfile = (n) => (vr.pboFiles.find((f) => f.path.endsWith(n)) || {}).data || '';
+const sfile = (n) => (vr.files.find((f) => f.path === n) || {}).data || '';
+const ms5 = vfile('MissionServer.c');
+assert(vfile('Vehicles.c').includes('static EntityAI Spawn(') && vfile('Vehicles.c').includes('static bool Preset('), 'Vehicles.c with presets for /car');
+assert(ms5.includes('MyServerFun_Vehicles.Spawn("OffroadHatchback", "6620 0 2470", 90, parts0, true);') && ms5.includes('"CarRadiator"'), 'vehicles get the preset parts when none are listed');
+assert(ms5.includes('{"HatchbackWheel", "HatchbackWheel", "CarBattery"}'), 'listed parts with x2');
+assert(!ms5.includes('bad car'), 'invalid vehicle skipped');
+assert(ms5.includes('CallLater(MyServerFun_Airdrop, 2700000, true)') && ms5.includes('names.Insert("Balota airstrip");') && ms5.includes('SetLifetime(2700)'), 'airdrop timer, points, lifetime');
+assert(ms5.includes('array<string> admins = {"76561198000000001"};') && ms5.includes('ChatMessageEventTypeID') && ms5.includes('cmd == "car"'), 'admin commands');
+vp.admin.commands = { car: false, kick: false };
+const ms6 = (G.generate(vp, new Map()).pboFiles.find((f) => f.path.endsWith('MissionServer.c')) || {}).data || '';
+assert(!ms6.includes('if (cmd == "car")') && !ms6.includes('if (cmd == "kick" &&') && ms6.includes('if (cmd == "heal")'), 'admin commands can be switched off');
+assert(sfile('server/events.xml').includes('<nominal>20</nominal>') && sfile('server/events.xml').includes('<child type="CivilianSedan"/>'), 'events.xml keeps the rest of the event');
+assert(sfile('server/cfgeconomycore_snippet.xml').includes('<file name="events.xml" type="events" />'), 'events in the cfgeconomycore snippet');
+assert(vr.errors.some((e) => e.includes('TimeLogout')), 'non-number economy setting is an error');
+assert(vr.errors.some((e) => e.includes('Vehicle 6 (bad car)')), 'bad vehicle class is an error');
+assert(vr.warnings.some((w) => w.includes('"nope"')) && vr.warnings.some((w) => w.includes('min is higher than max')), 'admin id + event warnings: ' + vr.warnings.join(' | '));
+vp.globals.TimeLogout = '7.6';
+const gx = (G.generate(vp, new Map()).files.find((f) => f.path === 'server/globals_changes.xml') || {}).data || '';
+assert(gx.includes('<var name="TimeLogout" type="0" value="8"/>') && gx.includes('<var name="ZombieMaxCount" type="0" value="1500"/>'), 'globals_changes.xml: ' + gx);
+const dp = G.dropPoints(['100 200 Field one', '1 2 3 Hill', 'junk', '5,6']);
+assert(dp.length === 3 && dp[0].name === 'Field one' && dp[1].z === 3 && dp[1].name === 'Hill' && dp[2].x === 5, 'drop points');
+
 const ed = G.parseEditorExport('SpawnObject("Land_Wall", "1 2 3", "90 0 0");\nSpawnObject( "Land_Tower" , "4.5 6 7", "0 0 0", 1.0);');
 assert(ed.length === 2 && ed[1].pos === '4.5 6 7', 'editor import');
 console.log(failed ? `${failed} check(s) failed` : 'All checks passed');

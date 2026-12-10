@@ -35,6 +35,40 @@ public static class ConfigPatcher
         return (xml.Insert(insertAt, (onlyWhitespaceBefore ? "" : nl) + text), true);
     }
 
+    static readonly Regex GlobalVar = new("<var\\s+name\\s*=\\s*\"([A-Za-z0-9_]+)\"\\s+type\\s*=\\s*\"(\\d+)\"\\s+value\\s*=\\s*\"([^\"]*)\"\\s*/>", RegexOptions.IgnoreCase);
+
+    /// <summary>Reads the values in a mission's db/globals.xml: name to value.</summary>
+    public static Dictionary<string, string> ReadGlobals(string xml)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match m in GlobalVar.Matches(xml)) result[m.Groups[1].Value] = m.Groups[3].Value;
+        return result;
+    }
+
+    /// <summary>True for a number globals.xml can hold.</summary>
+    public static bool IsSafeGlobal(string name, string value) =>
+        Regex.IsMatch(name, "^[A-Za-z0-9_]{1,64}$") && Regex.IsMatch(value, "^-?\\d{1,12}(\\.\\d{1,6})?$");
+
+    /// <summary>Changes values in globals.xml. Only variables already in the file are changed; their type is kept.
+    /// Names that aren't in the file are returned in <paramref name="missing"/>.</summary>
+    public static string SetGlobals(string xml, IReadOnlyDictionary<string, string> values, out List<string> missing)
+    {
+        var left = new HashSet<string>(values.Keys, StringComparer.OrdinalIgnoreCase);
+        var text = GlobalVar.Replace(xml, m =>
+        {
+            var name = m.Groups[1].Value;
+            var key = values.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+            if (key == null) return m.Value;
+            left.Remove(key);
+            var value = values[key];
+            if (m.Groups[2].Value == "0" && value.Contains('.')) value = Math.Round(double.Parse(value, System.Globalization.CultureInfo.InvariantCulture)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var g = m.Groups[3];
+            return m.Value[..(g.Index - m.Index)] + value + m.Value[(g.Index - m.Index + g.Length)..];
+        });
+        missing = left.ToList();
+        return text;
+    }
+
     /// <summary>Registers a folder with just types.xml (kept for older callers).</summary>
     public static (string Text, bool Changed) AddCeFolder(string xml, string folder, string file = "types.xml") =>
         EnsureCeFolder(xml, folder, new[] { (file, "types") });

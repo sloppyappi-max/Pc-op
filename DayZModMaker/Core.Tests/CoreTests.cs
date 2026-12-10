@@ -179,11 +179,14 @@ public class ModFilesTests
         {
             ("@MyMod/addons/MyMod.pbo", B("pbo")), ("@MyMod/keys/MyMod.bikey", B("key")), ("server/types.xml", B("<types/>")),
             ("server/cfgspawnabletypes.xml", B("<spawnabletypes/>")), ("server/cfgeconomycore_snippet.xml", B("<ce/>")),
+            ("server/events.xml", B("<events/>")), ("server/globals_changes.xml", B("<var name=\"TimeLogin\" type=\"0\" value=\"5\"/>\n<var name=\"Bad\" type=\"0\" value=\"x\"/>")),
         });
         var server = t.Sub("server");
         var mission = System.IO.Path.Combine(server, "mpmissions", "dayzOffline.chernarusplus");
-        Directory.CreateDirectory(mission);
+        Directory.CreateDirectory(System.IO.Path.Combine(mission, "db"));
         File.WriteAllText(System.IO.Path.Combine(mission, "cfgeconomycore.xml"), "<economycore>\n</economycore>\n");
+        var globals = System.IO.Path.Combine(mission, "db", "globals.xml");
+        File.WriteAllText(globals, "<variables>\n<var name=\"TimeLogin\" type=\"0\" value=\"15\"/>\n</variables>\n");
 
         var log = ModFiles.InstallToServer(build, "MyMod", server, "dayzOffline.chernarusplus");
         Assert.True(File.Exists(System.IO.Path.Combine(server, "@MyMod", "addons", "MyMod.pbo")));
@@ -191,7 +194,12 @@ public class ModFilesTests
         Assert.True(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "types.xml")));
         Assert.True(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "cfgspawnabletypes.xml")));
         Assert.False(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "cfgeconomycore_snippet.xml")));
+        Assert.False(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "globals_changes.xml")));
+        Assert.True(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "events.xml")));
+        Assert.Contains("value=\"5\"", File.ReadAllText(globals));
+        Assert.Contains(log, l => l.Contains("left out (not numbers): Bad"));
         var core = File.ReadAllText(System.IO.Path.Combine(mission, "cfgeconomycore.xml"));
+        Assert.Contains("<file name=\"events.xml\" type=\"events\" />", core);
         Assert.Contains("<file name=\"types.xml\" type=\"types\" />", core);
         Assert.Contains("<file name=\"cfgspawnabletypes.xml\" type=\"spawnabletypes\" />", core);
         Assert.Single(Directory.GetFiles(mission, "cfgeconomycore.xml.bak-*"));
@@ -206,6 +214,7 @@ public class ModFilesTests
         Assert.Equal("<economycore>\n</economycore>\n", File.ReadAllText(System.IO.Path.Combine(mission, "cfgeconomycore.xml")));
         Assert.Contains(undo, l => l.StartsWith("No backup of serverDZ.cfg"));
         Assert.Contains(undo, l => l.StartsWith("Restored cfgeconomycore.xml"));
+        Assert.Contains("value=\"15\"", File.ReadAllText(globals));
     }
 }
 
@@ -323,6 +332,24 @@ public class WorkshopTests
         var again = Workshop.InstallOnServer(new[] { lib }, server, new (string, string?)[] { ("@CF", "111") });
         Assert.Contains(again, l => l.StartsWith("@CF: linked") || l.StartsWith("@CF: copied"));
         Assert.Throws<InvalidDataException>(() => Workshop.InstallOnServer(new[] { lib }, server, new (string, string?)[] { ("..\\x", "111") }));
+    }
+
+    [Fact]
+    public void ReadsAndChangesGlobals()
+    {
+        var xml = "<variables>\r\n\t<var name=\"ZombieMaxCount\" type=\"0\" value=\"1000\"/>\r\n\t<var name=\"LootDamageMax\" type=\"1\" value=\"0.82\"/>\r\n\t<var name=\"TimeLogin\" type=\"0\" value=\"15\"/>\r\n</variables>\r\n";
+        var read = ConfigPatcher.ReadGlobals(xml);
+        Assert.Equal("1000", read["zombiemaxcount"]);
+        Assert.Equal("0.82", read["LootDamageMax"]);
+        var values = new Dictionary<string, string> { ["ZombieMaxCount"] = "600.4", ["LootDamageMax"] = "0.5", ["NotThere"] = "1" };
+        var updated = ConfigPatcher.SetGlobals(xml, values, out var missing);
+        Assert.Contains("<var name=\"ZombieMaxCount\" type=\"0\" value=\"600\"/>", updated);
+        Assert.Contains("<var name=\"LootDamageMax\" type=\"1\" value=\"0.5\"/>", updated);
+        Assert.Contains("<var name=\"TimeLogin\" type=\"0\" value=\"15\"/>\r\n", updated);
+        Assert.Equal(new[] { "NotThere" }, missing);
+        Assert.True(ConfigPatcher.IsSafeGlobal("TimeLogin", "30"));
+        Assert.False(ConfigPatcher.IsSafeGlobal("TimeLogin", "30\"/><x"));
+        Assert.False(ConfigPatcher.IsSafeGlobal("Bad name", "1"));
     }
 
     [Fact]

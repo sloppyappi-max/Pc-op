@@ -8,16 +8,25 @@
     removal: { fill: '#ff8a73', ring: '#3a120c' },
     zone: { fill: 'rgba(159,196,106,0.18)', ring: '#9fc46a' },
     point: { fill: '#8fc3ff', ring: '#0f1a26' },
+    vehicle: { fill: '#f2c94c', ring: '#221a05' },
+    drop: { fill: '#e85d75', ring: '#2a0a10' },
   };
+  const ORDER = { zone: 0, removal: 1, drop: 2, point: 3, vehicle: 4, object: 5 };
   const HIT = 10; // px
 
-  // canvas: the <canvas>; o: { size (number or function), view, image, markers(), tool(), onPlace(x, z), onMove(m, x, z, done), onSelect(m), onDelete(m), onHover(x, z) }
+  // canvas: the <canvas>; o: { size (number or function), view, image, markers(), tool(), onPlace(x, z), onMove(m, x, z, done), onSelect(m), onDelete(m), onHover(x, z),
+  //   onRotate(m, degrees) and onDuplicate(m) (optional), onMeasure(metres or null) (optional) }
+  // A marker with a yaw (degrees, 0 = north, 90 = east) gets a line showing which way it faces.
+  // The "measure" tool is handled here: click two points to see the distance between them.
   // o.view ({ scale, cx, cz }) is kept by the caller so zoom and position survive a re-render.
   function mount(canvas, o) {
     const ctx = canvas.getContext('2d');
     const view = o.view;
     const size = () => Number(typeof o.size === 'function' ? o.size() : o.size) || 15360;
     let W = 0, H = 0, selected = null, drag = null, hover = null;
+    let measure = []; // up to two [x, z] points, plus the mouse while measuring
+    let mouse = null;
+    const measuring = () => o.tool() === 'measure';
 
     const toScreen = (x, z) => [W / 2 + (x - view.cx) * view.scale, H / 2 - (z - view.cz) * view.scale];
     const toWorld = (sx, sy) => [view.cx + (sx - W / 2) / view.scale, view.cz - (sy - H / 2) / view.scale];
@@ -90,14 +99,13 @@
 
       // markers: zones and removal circles first, then points and objects on top
       const list = o.markers();
-      const order = { zone: 0, removal: 1, point: 2, object: 3 };
-      list.sort((a, b) => order[a.kind] - order[b.kind]);
+      list.sort((a, b) => (ORDER[a.kind] ?? 9) - (ORDER[b.kind] ?? 9));
       ctx.font = '12px "Segoe UI", system-ui, sans-serif';
       const labels = [];
       for (const m of list) {
         const [sx, sy] = toScreen(m.x, m.z);
         if (sx < -2000 || sy < -2000 || sx > W + 2000 || sy > H + 2000) continue;
-        const st = STYLE[m.kind];
+        const st = STYLE[m.kind] || STYLE.object;
         const sel = same(m, selected) || same(m, hover);
         if (same(m, selected)) { // a ring round the marker being edited
           ctx.strokeStyle = '#ece6d2'; ctx.lineWidth = 2;
@@ -118,12 +126,23 @@
           ctx.beginPath(); ctx.moveTo(sx - 5, sy - 5); ctx.lineTo(sx + 5, sy + 5); ctx.moveTo(sx + 5, sy - 5); ctx.lineTo(sx - 5, sy + 5); ctx.stroke();
         } else if (m.kind === 'point') {
           dot(sx, sy, sel ? 7 : 6, st.fill, st.ring);
+        } else if (m.kind === 'drop') { // a diamond: where crates land
+          const s = sel ? 9 : 7;
+          ctx.fillStyle = st.fill; ctx.strokeStyle = st.ring; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(sx, sy - s); ctx.lineTo(sx + s, sy); ctx.lineTo(sx, sy + s); ctx.lineTo(sx - s, sy); ctx.closePath(); ctx.fill(); ctx.stroke();
+        } else if (m.kind === 'vehicle') {
+          dot(sx, sy, sel ? 8 : 7, st.fill, st.ring);
         } else {
           ctx.fillStyle = st.fill; ctx.strokeStyle = st.ring;
           const s = sel ? 10 : 8;
           ctx.fillRect(sx - s / 2, sy - s / 2, s, s); ctx.strokeRect(sx - s / 2, sy - s / 2, s, s);
         }
-        if (m.label && (m.kind === 'zone' || sel || view.scale > 0.35 || (m.kind === 'removal' && r > 14))) {
+        if (m.yaw != null && Number.isFinite(m.yaw)) { // which way it faces
+          const a = m.yaw * Math.PI / 180, len = sel ? 18 : 15;
+          ctx.strokeStyle = '#ece6d2'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + Math.sin(a) * len, sy - Math.cos(a) * len); ctx.stroke();
+        }
+        if (m.label && (m.kind === 'zone' || m.kind === 'drop' || sel || view.scale > 0.35 || (m.kind === 'removal' && r > 14))) {
           const above = m.kind === 'zone' && r > 24; // zone names sit on top of their circle
           labels.push({ text: m.label, x: above ? sx - ctx.measureText(m.label).width / 2 : sx + 9, y: above ? sy - r - 9 : sy - 7, rank: sel ? 0 : m.kind === 'zone' ? 1 : 2 });
         }
@@ -138,6 +157,31 @@
         placed.push(box);
         label(l.text, l.x, l.y);
       }
+      drawMeasure();
+    }
+    function distText(m) { return m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m'; }
+    function measured() {
+      const pts = measure.length === 1 && mouse && measuring() ? [measure[0], mouse] : measure;
+      return pts.length === 2 ? pts : null;
+    }
+    function drawMeasure() {
+      if (!measure.length) return;
+      const pts = measured();
+      const [ax, ay] = toScreen(measure[0][0], measure[0][1]);
+      ctx.setLineDash([]);
+      if (pts) {
+        const [bx, by] = toScreen(pts[1][0], pts[1][1]);
+        ctx.strokeStyle = 'rgba(18,22,13,0.8)'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        dot(bx, by, 4, '#ffe08a', '#12160d');
+        const d = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+        ctx.font = 'bold 13px "Segoe UI", system-ui, sans-serif';
+        label(distText(d), (ax + bx) / 2 + 8, (ay + by) / 2 - 8);
+        ctx.font = '12px "Segoe UI", system-ui, sans-serif';
+      }
+      dot(ax, ay, 4, '#ffe08a', '#12160d');
     }
     function dot(x, y, r, fill, ring) {
       ctx.fillStyle = fill; ctx.strokeStyle = ring; ctx.lineWidth = 2;
@@ -167,7 +211,7 @@
       canvas.focus({ preventScroll: true });
       canvas.setPointerCapture(e.pointerId);
       const p = local(e);
-      const hit = hitTest(p);
+      const hit = measuring() ? null : hitTest(p);
       drag = { start: p, hit, moved: false, cx: view.cx, cz: view.cz };
       if (hit) { selected = hit; o.onSelect(hit); }
       draw();
@@ -176,7 +220,13 @@
       const p = local(e);
       const [x, z] = toWorld(p[0], p[1]);
       o.onHover(round(x), round(z));
+      mouse = [x, z];
       if (!drag) {
+        if (measuring()) {
+          canvas.style.cursor = 'crosshair';
+          if (measure.length === 1) { draw(); if (o.onMeasure) o.onMeasure(Math.hypot(x - measure[0][0], z - measure[0][1])); }
+          return;
+        }
         const h = hitTest(p);
         if (!same(h, hover)) { hover = h; draw(); }
         canvas.style.cursor = h ? 'move' : o.tool() === 'move' ? 'grab' : 'crosshair';
@@ -201,7 +251,10 @@
       const p = local(e);
       const [x, z] = toWorld(p[0], p[1]);
       if (d.hit && d.moved) o.onMove(d.hit, round(Math.min(size(), Math.max(0, x))), round(Math.min(size(), Math.max(0, z))), true);
-      else if (!d.hit && !d.moved) {
+      else if (!d.hit && !d.moved && measuring()) {
+        measure = measure.length === 1 ? [measure[0], [x, z]] : [[x, z]];
+        if (o.onMeasure) o.onMeasure(measure.length === 2 ? Math.hypot(measure[1][0] - measure[0][0], measure[1][1] - measure[0][1]) : null);
+      } else if (!d.hit && !d.moved) {
         if (o.tool() !== 'move' && x >= 0 && z >= 0 && x <= size() && z <= size()) o.onPlace(round(x), round(z));
         else if (selected) { selected = null; o.onSelect(null); }
       }
@@ -230,7 +283,11 @@
       else if (e.key === 'ArrowRight') view.cx += pan;
       else if (e.key === 'ArrowUp') view.cz += pan;
       else if (e.key === 'ArrowDown') view.cz -= pan;
-      else if (e.key === 'Escape') { selected = null; o.onSelect(null); }
+      else if (e.key === 'Escape') { selected = null; measure = []; o.onSelect(null); if (o.onMeasure) o.onMeasure(null); }
+      else if ((e.key === 'q' || e.key === 'Q' || e.key === 'e' || e.key === 'E') && selected && o.onRotate && !e.ctrlKey && !e.metaKey) {
+        // Q turns left, E turns right: 15 degrees, or 1 with Shift
+        o.onRotate(selected, (e.key.toLowerCase() === 'q' ? -1 : 1) * (e.shiftKey ? 1 : 15));
+      } else if ((e.key === 'd' || e.key === 'D') && (e.ctrlKey || e.metaKey) && selected && o.onDuplicate) o.onDuplicate(selected);
       else return;
       e.preventDefault();
       draw();
@@ -245,6 +302,7 @@
       select(m) { selected = m; draw(); },
       setImage(img) { o.image = img; draw(); },
       zoomTo(x, z, scale) { view.cx = x; view.cz = z; if (scale) view.scale = scale; draw(); },
+      clearMeasure() { measure = []; draw(); },
       destroy() { if (ro) ro.disconnect(); },
     };
   }

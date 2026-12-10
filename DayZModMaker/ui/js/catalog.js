@@ -114,6 +114,8 @@ Matchbox Flashlight Heatpack Chemlight_White Chemlight_Red Chemlight_Green Cheml
 WeaponCleaningKit EpoxyPutty CanOpener NailBox MetalWire WoodenStick LongWoodenStick Stone Torch Paper BurlapSack Battery9V
 FenceKit WatchtowerKit ShelterKit CodeLock CombinationLock CombinationLock4 MediumTent LargeTent CarTent WoodenLog WoodenPlank
 SeaChest WoodenCrate Barrel_Blue Barrel_Green Barrel_Red Barrel_Yellow AmmoBox SmallProtectorCase
+OffroadHatchback CivilianSedan Hatchback_02 Sedan_02 Offroad_02 Truck_01_Covered HatchbackWheel HatchbackDoors_Driver HatchbackDoors_CoDriver HatchbackHood HatchbackTrunk CivSedanWheel CivSedanDoors_Driver CivSedanDoors_CoDriver CivSedanDoors_BackLeft CivSedanDoors_BackRight CivSedanHood CivSedanTrunk Hatchback_02_Wheel Hatchback_02_Door_1_1 Hatchback_02_Door_1_2 Hatchback_02_Door_2_1 Hatchback_02_Door_2_2 Hatchback_02_Hood Hatchback_02_Trunk Sedan_02_Wheel Sedan_02_Door_1_1 Sedan_02_Door_1_2 Sedan_02_Door_2_1 Sedan_02_Door_2_2 Sedan_02_Hood Sedan_02_Trunk Offroad_02_Wheel Offroad_02_Door_1_1 Offroad_02_Door_1_2 Offroad_02_Door_2_1 Offroad_02_Door_2_2 Offroad_02_Hood Offroad_02_Trunk GlowPlug Truck_01_Wheel Truck_01_WheelDouble Truck_01_Door_1_1 Truck_01_Door_2_1 Truck_01_Hood
+AmmoBox_556x45_20Rnd NVGoggles BDUJacket BDUPants BloodBagIV BarbedWire EngineOil LugWrench M18SmokeGrenade_Red
 M4A1 AKM AK74 AKS74U AK101 SVD SKS Mosin9130 Winchester70 CZ527 CZ550 MP5K UMP45 CZ61 FNX45 Glock19 MakarovIJ70 Magnum Deagle Mp133Shotgun Saiga Izh18 Izh43Shotgun Repeater Ruger1022 B95 Scout VSS FAL M16A2 M79
 Mag_STANAG_30Rnd Mag_STANAG_60Rnd Mag_AKM_30Rnd Mag_AKM_Drum75Rnd Mag_AK74_30Rnd Mag_SVD_10Rnd Mag_FNX45_15Rnd Mag_Glock_15Rnd Mag_MP5_30Rnd Mag_UMP_25Rnd Mag_CZ527_5rnd
 Ammo_556x45 Ammo_762x39 Ammo_762x54 Ammo_545x39 Ammo_9x19 Ammo_45ACP Ammo_308Win Ammo_12gaPellets Ammo_12gaSlug Ammo_22 Ammo_357
@@ -278,7 +280,12 @@ void {MOD}_Tell(PlayerBase player, string text)
         zones: { enabled: false, god: true, message: true, clearAI: false, list: [] },
         welcome: { enabled: false, title: 'Welcome', text: 'Hi {name}, welcome to the server. Good luck out there.', seconds: 12 },
         broadcast: { enabled: false, minutes: 20, title: 'Server', messages: [] },
+        airdrop: { enabled: false, minutes: 60, points: [], container: 'SeaChest', items: [], count: 8, smoke: true, lifetime: 45, message: 'A supply crate landed at' },
       },
+      vehicles: [],
+      admin: { enabled: false, ids: [], commands: {} },
+      events: {},
+      globals: {},
       objects: [],
       removals: [],
       world: { map: 'chernarusplus', mission: 'dayzOffline.chernarusplus', size: 15360 },
@@ -422,10 +429,49 @@ void {MOD}_Tell(PlayerBase player, string text)
       p.server = { hostname: 'My modded server', maxPlayers: '60' };
       return p;
     },
+    'Vehicles, airdrops & admin': () => {
+      const p = blankProject();
+      p.meta.name = 'MyServerFun';
+      p.meta.description = 'Ready-to-drive cars by the coast, an airdrop every 45 minutes, admin chat commands and more infected.';
+      const car = (type, pos, yaw) => ({ type, pos, ori: String(yaw), parts: '' });
+      p.vehicles.push(car('OffroadHatchback', '6620 2470', 90), car('CivilianSedan', '10450 2280', 0),
+        car('Hatchback_02', '12850 9650', 180), car('Truck_01_Covered', '4790 10200', 45));
+      p.features.airdrop = { enabled: true, minutes: 45, container: 'SeaChest', count: 8, smoke: true, lifetime: 45,
+        message: 'A supply crate landed at',
+        points: ['4600 10300 NWAF', '4950 2450 Balota airstrip', '12000 12550 Krasnostav airstrip', '6100 7700 Stary Sobor', '9550 8800 Gorka'],
+        items: AIRDROP_PRESETS['Military'].slice() };
+      // add your own Steam64 ID on the Admin tools page
+      p.admin = { enabled: true, ids: [], commands: {} };
+      p.globals = { ZombieMaxCount: 1500, TimeLogin: 10, TimeLogout: 10 };
+      Object.assign(p.features, { killfeed: true, joinLeave: true });
+      return p;
+    },
+    'Car meet server': () => {
+      const p = blankProject();
+      p.meta.name = 'MyCarMeet';
+      p.meta.description = 'A row of ready-to-drive cars at Balota airfield, always midday and clear, unlimited stamina, and /car for admins.';
+      const types = ['OffroadHatchback', 'CivilianSedan', 'Hatchback_02', 'Sedan_02', 'Offroad_02', 'Truck_01_Covered'];
+      types.forEach((type, n) => p.vehicles.push({ type, pos: `${4700 + n * 12} 2480`, ori: '0', parts: '' }));
+      Object.assign(p.features, { noStamina: true, weather: 'clear' });
+      p.features.time = { mode: 'fixed', hour: 12 };
+      p.features.zones = { enabled: true, god: true, message: true, clearAI: true, list: [{ name: 'Car meet', pos: '4730 2480', radius: 120 }] };
+      p.loadout = { enabled: true, clear: false, items: ['WaterBottle', 'TacticalBaconCan'], hands: '', points: ['4730 2450'], fullStats: true };
+      p.admin = { enabled: true, ids: [], commands: { kick: true } };
+      return p;
+    },
+  };
+
+  // what goes in an airdrop crate, ready to paste
+  const AIRDROP_PRESETS = {
+    'Military': ['M4A1', 'Mag_STANAG_30Rnd', 'Mag_STANAG_30Rnd', 'AmmoBox_556x45_20Rnd', 'PlateCarrierVest', 'BallisticHelmet_Green', 'NVGoggles', 'Battery9V', 'MilitaryBoots_Black', 'BDUJacket', 'BDUPants'],
+    'Medical': ['BandageDressing', 'BandageDressing', 'Morphine', 'Epinephrine', 'SalineBagIV', 'BloodBagIV', 'TetracyclineAntibiotics', 'CharcoalTablets', 'VitaminBottle', 'FirstAidKit'],
+    'Food & water': ['BakedBeansCan', 'BakedBeansCan', 'TacticalBaconCan', 'TacticalBaconCan', 'PeachesCan', 'SpaghettiCan', 'WaterBottle', 'Canteen', 'CanOpener'],
+    'Base building': ['NailBox', 'NailBox', 'Hammer', 'Hatchet', 'Shovel', 'Pliers', 'CombinationLock4', 'MetalWire', 'BarbedWire', 'FenceKit'],
+    'Car repair': ['CarBattery', 'SparkPlug', 'CarRadiator', 'HeadlightH7', 'TireRepairKit', 'CanisterGasoline', 'EngineOil', 'Wrench', 'LugWrench'],
   };
 
   root.DZCatalog = {
     BASES, CLASS_NAMES, KIND_CATEGORY, SECTIONS, KINDS, CATEGORIES, USAGES, VALUES, SNIPPETS, MAPS,
-    LOADOUT_PRESETS, LOADOUT_HANDS, TEMPLATES, blankProject, makeItem, spawnDefaults, baseOf,
+    LOADOUT_PRESETS, LOADOUT_HANDS, TEMPLATES, blankProject, makeItem, spawnDefaults, baseOf, AIRDROP_PRESETS,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

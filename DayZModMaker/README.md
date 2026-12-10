@@ -2,7 +2,8 @@
 
 A Windows program for making DayZ (PC) mods without setting up a modding toolchain. Fill in what you
 want, click **Build mod**, and you get a ready-to-use `@YourMod` folder with a packed `.pbo`.
-Then test it in DayZ on your own PC from inside the program, edit the map, or set up a modded server.
+Then test it in DayZ on your own PC from inside the program, edit the map, park ready-to-drive vehicles, run
+airdrops, give yourself admin commands, tune events and the economy, or set up a modded server.
 
 ![Every page of DayZ Mod Maker](docs/overview.png)
 
@@ -27,9 +28,12 @@ DayZ Mod Maker finds them and DayZ itself through Steam automatically.
 | **Loot editor** | Load your server's `types.xml` and edit any item's amount, minimum, lifetime, restock, spawn places and tier in a searchable table. Bulk actions on everything listed: multiply amounts, set lifetime, stop spawning, reset. Only the items you change go into your mod. |
 | **Crafting** | Two-ingredient recipes. Each ingredient can be used up, lose some quantity, or be kept as a tool. |
 | **Spawn loadout** | What fresh spawns get, including items inside items and a weapon with attachments in hands, custom **spawn points**, and starting fed and hydrated. |
-| **Gameplay** | **Safe zones** (no damage, enter/leave messages, clear infected and animals), kill feed with the weapon, join/leave messages, indestructible base walls and tents, restart warnings, unlimited stamina, no hunger/thirst, always the same time of day, locked weather, welcome message, rotating server messages. |
-| **Server settings** | `serverDZ.cfg` settings: server name, passwords, slots, first person only, crosshair, day and night speed, voice chat, respawn time. **Load from** and **Save to** your local server. |
-| **Map editor** | A zoomable map of Chernarus, Livonia, Sakhal or any other map. **Place** buildings and props, **remove** map objects by class name, **clear an area** of trees, bushes, rocks and buildings, and add or drag **safe zones** and **spawn points**. Add a picture of the map once to see the terrain under the grid. Import placed and deleted objects from DayZ Editor (init.c or .json). Changes are applied every time the server starts; the map's own files are never touched. |
+| **Gameplay** | **Safe zones** (no damage, enter/leave messages, clear infected and animals), **airdrops** (a crate of loot lands at one of your drop points on a timer, with red smoke and an announcement; loot presets for military, medical, food, base building and car repair), kill feed with the weapon, join/leave messages, indestructible base walls and tents, restart warnings, unlimited stamina, no hunger/thirst, always the same time of day, locked weather, welcome message, rotating server messages. |
+| **Vehicles** | **Ready-to-drive** cars and trucks at spots you choose (Ada 4x4, Olga 24, Gunter 2, Sarka 120, M1025, M3S truck, or any modded vehicle with your own parts list): every wheel, door and part fitted and every fluid full. Each spot gets a new one at server start when it's empty. |
+| **Admin tools** | Chat commands for the Steam IDs you list: `/heal`, `/god`, `/tp x z`, `/goto`, `/bring`, `/spawn`, `/car`, `/time`, `/day`, `/night`, `/clear`, `/rain`, `/msg`, `/players`, `/pos`, `/kick`. Switch any of them off. Server only; every use is logged with the admin's Steam ID. |
+| **Events** | Load your server's `events.xml` and change how many vehicles, helicopter crashes, wrecks, infected and animals spawn, their lifetime, or turn events off. Search, filter by kind, and change everything listed at once. Only the events you change go into your mod. |
+| **Server settings** | `serverDZ.cfg` settings: server name, passwords, slots, first person only, crosshair, day and night speed, voice chat, respawn time. **Economy** settings from the mission's `globals.xml`: most infected and animals, login/logout timers, how long bodies and ruined items stay, flag timers, wear on new loot. **Load from** and **Save to** your local server. |
+| **Map editor** | A zoomable map of Chernarus, Livonia, Sakhal or any other map. **Place** buildings and props, **remove** map objects by class name, **clear an area** of trees, bushes, rocks and buildings, park **vehicles**, and add or drag **safe zones**, **spawn points** and **airdrop points**. **Q / E** turn the selected object or vehicle, **Ctrl+D** duplicates it, and **Measure** shows the distance between two points. Add a picture of the map once to see the terrain under the grid. Import placed and deleted objects from DayZ Editor (init.c or .json), or copy your placed objects back out as init.c. Changes are applied every time the server starts; the map's own files are never touched. |
 | **Modded server** | Run a server with Workshop mods plus yours. Pick the map, add mods by Workshop link or from **the mods you've downloaded in Steam**, set the load order and which ones players need. **Set up my server** builds your mod and links each Workshop mod into the server folder (so Workshop updates reach the server), copies their keys, sets the map in `serverDZ.cfg` and writes a `start_server.bat` (port, CPU cores, restart after a crash or every few hours). Then **Start** it and **Play** on it from here. |
 | **Custom code** | Your own Enforce Script for `3_Game`, `4_World` and `5_Mission`, with example snippets. This is how you make anything the other pages don't cover. |
 | **Files & textures** | Add `.paa`, `.rvmat`, `.p3d`, `.ogg` or any file. **Convert PNG/TGA/JPG to .paa** with one click (needs DayZ Tools). |
@@ -38,7 +42,10 @@ DayZ Mod Maker finds them and DayZ itself through Steam automatically.
 
 Templates (**New from template…**) give a working starting point: clothing pack, PvP server essentials,
 survival food & crafting, loot & stack rebalance, safe zone hub server, hardcore survival server,
-medical & food effects pack, map edits, and a modded server starter.
+medical & food effects pack, map edits, a modded server starter, vehicles + airdrops + admin, and a car meet server.
+
+The menu is grouped: **Mod** (what goes in the mod), **Server** (how the server plays), **Map** and **Finish**
+(build and test).
 
 ## Projects and files
 
@@ -60,6 +67,8 @@ YourMod\
   source\YourMod\               config.cpp, scripts, data: the unpacked mod
   server\types.xml              loot settings
   server\cfgspawnabletypes.xml  what items spawn with
+  server\events.xml             changed events (vehicles, crashes, infected, animals)
+  server\globals_changes.xml    economy settings for the mission's globals.xml
   server\cfgeconomycore_snippet.xml, serverDZ_settings.cfg   for installing by hand
   server\start_server.bat       modded server: starts it with every mod in load order
   README.txt                    install, test, sign and publish steps
@@ -75,17 +84,19 @@ YourMod\
 Only when you click the button for it:
 
 - **Install on server**: copies `@YourMod` and its key into the DayZ Server folder, copies the loot files
-  (`types.xml`, `cfgspawnabletypes.xml`) into `mpmissions\<mission>\yourmod_ce`, and registers them in the
-  mission's `cfgeconomycore.xml` (a dated backup is made first).
+  (`types.xml`, `cfgspawnabletypes.xml`, `events.xml`) into `mpmissions\<mission>\yourmod_ce`, registers them in the
+  mission's `cfgeconomycore.xml`, and changes the economy values you set in `mpmissions\<mission>\db\globals.xml`
+  (a dated backup of each file is made first).
 - **Copy to DayZ**: copies `@YourMod` into the DayZ game folder.
 - **Set up for local testing** (also part of Quick test): sets `verifySignatures = 0` and `BattlEye = 0` in
   `serverDZ.cfg` (a dated backup is made first). Undo this before letting other players join that server.
-- **Server settings → Save to my server**: writes the settings you filled in to `serverDZ.cfg` (backup first).
+- **Server settings → Save to my server**: writes the settings you filled in to `serverDZ.cfg`, and the economy
+  settings to the mission's `db\globals.xml` (only values already in the file; backup first).
 - **Modded server → Set up my server**: links each Workshop mod into the DayZ Server folder as `@ModName` (a
   directory junction to Steam's download folder; nothing is copied, and a real folder of the same name is left
   alone), copies each mod's `.bikey` into the server's `keys` folder, writes `start_server.bat` (an older one that
   differs is backed up), and sets `template` in `serverDZ.cfg` to the map you picked (backup first).
-- **Undo server changes**: puts the newest backups of `serverDZ.cfg` and `cfgeconomycore.xml` back.
+- **Undo server changes**: puts the newest backups of `serverDZ.cfg`, `cfgeconomycore.xml` and `globals.xml` back.
 - **Stop server**: closes the DayZ Server started from your server folder.
 - **Open .dzmod files with DayZ Mod Maker**: adds the file type for your Windows user only
   (`HKEY_CURRENT_USER\Software\Classes`).
@@ -104,6 +115,14 @@ Only when you click the button for it:
   over the internet, forward UDP ports 2302–2305 and 27016 (or your port and the three after it) to your PC.
 - **Loot editor** changes are written as a separate `types.xml` in your mod's own `_ce` folder, which overrides
   the server's entries for the same items. The server's own `db\types.xml` is never edited.
+- **Vehicles** are saved by the server like everything else. One that's driven away stays where it was left; its
+  spot gets a new vehicle at the next restart (the check runs a minute after the server starts, once saved vehicles
+  have loaded). The vanilla random vehicles still come from `events.xml`.
+- **Airdrops** use a sea chest by default (any container class works) and disappear after the time you set.
+- **Admin commands** are read from chat on the server and only work for the Steam64 IDs you list (17 digits,
+  starting 7656119). If two players share a name with an admin, nothing happens.
+- **Events** you change are written to your mod's own `events.xml` in its `_ce` folder; the server's
+  `db\events.xml` is never edited. Each event keeps everything you didn't change (children, positions, flags).
 - **Safe zones and restart warnings** are checked by the server on a timer (every 2 seconds and from server
   start). The actual restart still comes from your host or restart tool.
 - **Vanilla class and addon names** in the item catalog come from DayZ's config. If a game update renames
