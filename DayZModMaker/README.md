@@ -3,7 +3,9 @@
 A Windows program for making DayZ (PC) mods without setting up a modding toolchain. Fill in what you
 want, click **Build mod**, and you get a ready-to-use `@YourMod` folder with a packed `.pbo`.
 Then test it in DayZ on your own PC from inside the program, edit the map, park ready-to-drive vehicles, run
-airdrops, give yourself admin commands, tune events and the economy, or set up a modded server.
+airdrops, give yourself admin commands, tune events and the economy, or set up a modded server. In game, an
+**F8 Test menu** lets you spawn anything, build bunkers, buildings and rock hills, change how items look and
+work, and save all of it back into your mod.
 
 ![Every page of DayZ Mod Maker](docs/overview.png)
 
@@ -33,7 +35,8 @@ DayZ Mod Maker finds them and DayZ itself through Steam automatically.
 | **Admin tools** | Chat commands for the Steam IDs you list: `/heal`, `/god`, `/tp x z`, `/goto`, `/bring`, `/spawn`, `/car`, `/time`, `/day`, `/night`, `/clear`, `/rain`, `/msg`, `/players`, `/pos`, `/kick`. Switch any of them off. Server only; every use is logged with the admin's Steam ID. |
 | **Events** | Load your server's `events.xml` and change how many vehicles, helicopter crashes, wrecks, infected and animals spawn, their lifetime, or turn events off. Search, filter by kind, and change everything listed at once. Only the events you change go into your mod. |
 | **Server settings** | `serverDZ.cfg` settings: server name, passwords, slots, first person only, crosshair, day and night speed, voice chat, respawn time. **Economy** settings from the mission's `globals.xml`: most infected and animals, login/logout timers, how long bodies and ruined items stay, flag timers, wear on new loot. **Load from** and **Save to** your local server. |
-| **Map editor** | A zoomable map of Chernarus, Livonia, Sakhal or any other map. **Place** buildings and props, **remove** map objects by class name, **clear an area** of trees, bushes, rocks and buildings, park **vehicles**, and add or drag **safe zones**, **spawn points** and **airdrop points**. **Q / E** turn the selected object or vehicle, **Ctrl+D** duplicates it, and **Measure** shows the distance between two points. Add a picture of the map once to see the terrain under the grid. Import placed and deleted objects from DayZ Editor (init.c or .json), or copy your placed objects back out as init.c. Changes are applied every time the server starts; the map's own files are never touched. |
+| **Map editor** | A zoomable map of Chernarus, Livonia, Sakhal or any other map. **Place** buildings and props (rocks and trees by model file, with size and exact height, so they can sit
+sunk into the ground), **remove** map objects by class name or model, **clear an area** of trees, bushes, rocks and buildings, park **vehicles**, and add or drag **safe zones**, **spawn points** and **airdrop points**. **Q / E** turn the selected object or vehicle, **Ctrl+D** duplicates it, and **Measure** shows the distance between two points. Add a picture of the map once to see the terrain under the grid. Import placed and deleted objects from DayZ Editor (init.c or .json), or copy your placed objects back out as init.c. Changes are applied every time the server starts; the map's own files are never touched. |
 | **Modded server** | Run a server with Workshop mods plus yours. Pick the map, add mods by Workshop link or from **the mods you've downloaded in Steam**, set the load order and which ones players need. **Set up my server** builds your mod and links each Workshop mod into the server folder (so Workshop updates reach the server), copies their keys, sets the map in `serverDZ.cfg` and writes a `start_server.bat` (port, CPU cores, restart after a crash or every few hours). Then **Start** it and **Play** on it from here. |
 | **Custom code** | Your own Enforce Script for `3_Game`, `4_World` and `5_Mission`, with example snippets. This is how you make anything the other pages don't cover. |
 | **Files & textures** | Add `.paa`, `.rvmat`, `.p3d`, `.ogg` or any file. **Convert PNG/TGA/JPG to .paa** with one click (needs DayZ Tools). |
@@ -55,12 +58,14 @@ press **F8** to open a menu with the same idea as this program, so you can try y
 
 | Tab | What you can do |
 | --- | --- |
-| **Spawn** | Your mod's items, every weapon, magazine, piece of clothing, food, tool, vehicle, infected, animal and building in the game, with search. Put it in your hands, in your inventory, on the ground or where you're looking. Vehicles come with every part and full fluids. |
+| **Spawn** | Your mod's items, every weapon, magazine, piece of clothing, food, tool, vehicle, infected, animal and building in the game, from every map (Livonia and Sakhal ones are marked), with search. Put it in your hands, in your inventory, on the ground or where you're looking. Vehicles come with every part and full fluids. |
 | **Player & world** | Heal, god mode, stop bleeding, cure sickness, food and water, lose health or blood, fix legs, empty your inventory, kill yourself to test respawns. Set the time and weather (or freeze it). Teleport to where you look, to coordinates, to your safe zones, drop points, vehicle spots and spawn points, and back. Repair, damage, ruin, fill, empty, start or delete what you look at. Clear infected, animals, bodies, items or vehicles around you. |
 | **Your mod** | Switch each of your mod's features off and on **live** (safe zones, airdrops, kill feed, admin commands, stamina, loadout, messages, locked time and weather and so on), and run things now instead of waiting for their timer: an airdrop, the restart warning, a server message, re-spawning the vehicles. |
 | **Reset** | Put everything back **without restarting**: delete everything you spawned, time and weather back to normal, heal you and turn god mode off, turn all your features back on. Or all of it at once. |
 | **Stats** | Exact numbers from the server for you and for what you're looking at, updated twice a second. |
 | **Damage log** | Every hit you take or give: who, which body part, with what weapon and ammo, how much health, blood and shock it took, the distance, and what's left. |
+| **Build** | Build on the map while you play. **Bunkers & military**, **Buildings**, **Walls & fences**, **Wrecks** and **Other objects** list every building and object in the game, from every map (Livonia and Sakhal ones are marked), with search. **Rocks & cliffs** and **Trees & bushes** list the game's rock and plant models. **Build it** shows a see-through copy that follows your aim; close the menu and steer it: arrow keys turn it and raise it or **sink it into the ground**, `[` `]` tilt, `;` `'` lean, `-` `=` make it smaller or bigger (5% to 20 times), Shift for fine moves, **Insert** places it (again for another copy), **Delete** stops. **Move**, **copy** or **delete** whatever you look at, yours or part of the map, **clear** trees, bushes and rocks (or everything) around you, and **undo**. |
+| **Edit item** | Change what you hold or look at. **Looks**: pick a part of it and give it a colour, the texture of another version of the item (another hoodie colour, a gun's camo) or one of your mod's textures, live. **Condition**: pristine to ruined, quantity, hot to frozen, wet or dry, food stage, battery, live. **Settings for my mod**: weight, inventory size, room inside, capacity, stack size, magazine size, warmth, water absorbency, name, description, health and food values of your own items, or any other config value. |
 
 **The stats overlay** stays on screen while you play (switch it with the button in the menu):
 
@@ -74,10 +79,34 @@ press **F8** to open a menu with the same idea as this program, so you can try y
 - **Last hits**: the newest lines of the damage log.
 
 Only you can use it: the program reads your Steam ID from Steam on this PC (add more people's Steam64 IDs on
-**Test in DayZ**). Everything is done by the server, so the numbers are the real ones. Changes to config values
-(an item's weight, loot settings) still need a restart; this menu is for everything that happens while the game
-runs. Turn it off on **Test in DayZ** if you don't want it. **Never put `@YourMod_Test` on a public server**: it
+**Test in DayZ**). Everything is done by the server, so the numbers are the real ones. Config changes (an item's
+weight or textures, loot settings) take a restart to show up; **Edit item** saves them for your mod and Quick test
+does the restart. Turn it off on **Test in DayZ** if you don't want it. **Never put `@YourMod_Test` on a public server**: it
 is only for your own test server, and the program only adds it there.
+
+### Building and editing in game, saved to your mod
+
+Everything you build, move, delete or clear with **Build**, and every setting and look you save with **Edit
+item**, is saved on your server straight away (`profiles\YourMod_Test\changes.json` in the server folder) and
+put back if the server restarts before you've added it. **Test in DayZ** shows it under **Changes made in game**:
+**Add to my mod** puts new objects (with their exact position, angle, size and height) in the **Map editor**,
+removed map objects in its removals, your own items' settings and textures on **New items**, and changes to
+vanilla items on **Change vanilla**. **Quick test** and **Build mod** add them for you, so the next build has
+them. **Discard** throws them away.
+
+Make hills, cliffs and mountains out of big rocks: build one, make it bigger, tilt it and sink it into the
+ground, then overlap a few. Clear an area first to make room for a base or a bunker.
+
+**What a mod can't change:** the ground itself. Its height, the holes and slopes, rivers, lakes and the painted
+roads are baked into the map's own files (made with DayZ's Terrain Builder from the map's source). No mod can
+raise or dig the ground of Chernarus, Livonia or Sakhal while the game runs, so this program doesn't pretend
+to. What you can do instead is above: rocks shaped into hills and cliffs, sunk to any depth, cleared areas, and
+any building, wall or bunker from any map. Roads made of objects (concrete slabs, runway pieces) can be placed
+like any other object if you find one in the Buildings list.
+
+Rocks, trees and bushes are placed by their model file (like `DZ\rocks\stone5.p3d`): DayZ only lets mods place
+models from its own rocks and plants folders, so other buildings and props go in by class name. Changed
+settings and textures on items, like any config change, need a restart (Quick test does it).
 
 ## Projects and files
 
@@ -130,6 +159,9 @@ Only when you click the button for it:
   differs is backed up), and sets `template` in `serverDZ.cfg` to the map you picked (backup first).
 - **Undo server changes**: puts the newest backups of `serverDZ.cfg`, `cfgeconomycore.xml` and `globals.xml` back.
 - **Stop server**: closes the DayZ Server started from your server folder.
+- **Add to my mod** (also part of Build mod and Quick test): reads `profiles\YourMod_Test\changes.json` in the
+  server folder, which the Test menu writes; then deletes it (server stopped) or writes `imported.json` next to it
+  so the running server knows those changes are in the mod now. **Discard** does the same without adding them.
 - **Open .dzmod files with DayZ Mod Maker**: adds the file type for your Windows user only
   (`HKEY_CURRENT_USER\Software\Classes`).
 

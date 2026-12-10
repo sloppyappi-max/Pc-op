@@ -6,7 +6,7 @@ const vm = require('vm');
 const ctx = { TextEncoder, TextDecoder, console };
 ctx.globalThis = ctx;
 vm.createContext(ctx);
-for (const f of ['pack.js', 'catalog.js', 'generate.js', 'testmenu.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'ui', 'js', f), 'utf8'), ctx, { filename: f });
+for (const f of ['pack.js', 'catalog.js', 'generate.js', 'testbuild.js', 'testmenu.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'ui', 'js', f), 'utf8'), ctx, { filename: f });
 const { DZPack: K, DZCatalog: C, DZGen: G } = ctx;
 const out = process.argv[2];
 let failed = 0;
@@ -120,6 +120,27 @@ assert(rj.length === 1 && rj[0].pos === '100 5 200', 'removals from DayZ Editor 
 const rl = G.parseRemovals('Land_Wreck_Uaz 1200.5 33 4500\nLand_Tree 10 20\nnot a line');
 assert(rl.length === 2 && rl[1].pos === '10 0 20', 'removals from text lines');
 
+// rocks and trees by model file, size, exact height, nature-only clearing
+const mo = C.blankProject();
+mo.meta.name = 'Hills';
+mo.objects = [
+  { type: 'rocks/stone5.p3d', pos: '4510 300.5 10210', ori: '10 5 3', scale: 3, exact: true },
+  { type: 'Land_Mil_Barracks1', pos: '4500 0 10200', ori: '45 0 0', scale: 1 },
+  { type: 'DZ\\structures\\house.p3d', pos: '1 2 3', ori: '0 0 0' },
+];
+mo.removals = [{ type: 'DZ\\plants\\tree\\t_piceaabies_3f.p3d', pos: '10 0 20', radius: 2 }, { type: '', what: 'nature', pos: '50 0 60', radius: 30 }];
+const mor = G.generate(mo, new Map());
+const mofile = (n) => (mor.pboFiles.find((f) => f.path.endsWith(n)) || {}).data || '';
+const moCode = mor.pboFiles.map((f) => f.data).join('\n');
+assert(moCode.includes('Hills_SpawnObject("DZ\\\\rocks\\\\stone5.p3d", "4510 300.5 10210", "10 5 3", 3, true);'), 'rock placed by model, size and exact height');
+assert(moCode.includes('Hills_SpawnObject("Land_Mil_Barracks1", "4500 0 10200", "45 0 0", 1, false);'), 'building placed by class name');
+assert(moCode.includes('CreateStaticObjectUsingP3D(') && !moCode.includes('structures\\\\house'), 'models only from rocks and plants');
+assert(mor.warnings.concat(mor.errors).some((w) => w.includes('house.p3d')), 'warning for a model DayZ will not place');
+assert(mofile('MapEdits.c').includes('RemoveModel("DZ\\\\plants\\\\tree\\\\t_piceaabies_3f.p3d", "10 0 20", 2);') && mofile('MapEdits.c').includes('ClearNature("50 0 60", 30);'), 'model removal and nature clearing');
+assert(G.modelOk('DZ\\rocks_bliss\\stone.p3d') && G.modelOk('plants_sakhal/tree.p3d') && !G.modelOk('DZ\\structures\\a.p3d') && G.modelPath('rocks/a.p3d') === 'DZ\\rocks\\a.p3d', 'model path helpers');
+const pe = G.parseEditorExport('SpawnObject("DZ\\rocks\\stone5.p3d", "1 2 3", "0 0 0", 2.5);');
+assert(pe.length === 1 && Number(pe[0].scale) === 2.5, 'editor import keeps the size');
+
 // modded server: start_server.bat with the mods in load order
 const ms = C.blankProject();
 ms.meta.name = 'Pack';
@@ -213,6 +234,71 @@ const br = G.generate(bare, new Map());
 assert(!br.pboFiles.some((f) => f.path.endsWith('/Live.c')) && !br.test.pboFiles.find((f) => f.path.endsWith('Data.c')).data.includes('_Live'), 'no switches when nothing to switch');
 assert(br.warnings.every((w) => !w.startsWith('Test menu')), 'no test menu warning in the browser');
 assert(G.generate(bare, new Map(), null, { ownerIds: [] }).warnings.some((w) => w.startsWith('Test menu')), 'warning when the desktop app found no Steam ID');
+// the Build and Edit item tabs
+const tb = (n) => (tr.test.pboFiles.find((f) => f.path === n) || {}).data || '';
+const buildC = tb('scripts/4_World/MyServerFun_Test/Build.c');
+const builderC = tb('scripts/5_Mission/MyServerFun_Test/Builder.c');
+assert(buildC.includes('class MyServerFun_Test_Build') && buildC.includes('"$profile:MyServerFun_Test/changes.json"') && buildC.includes('"$profile:MyServerFun_Test/imported.json"'), 'Build.c saves the in-game changes');
+assert(builderC.includes('class MyServerFun_Test_Builder') && builderC.includes('class MyServerFun_Test_BuildTab') && builderC.includes('class MyServerFun_Test_EditTab'), 'Builder.c has the ghost, the Build tab and the Edit item tab');
+assert(builderC.includes('Scan("DZ\\\\rocks_bliss", 6, 0);') && builderC.includes('Scan("DZ\\\\plants_sakhal", 7, 0);'), 'rocks and trees of every map');
+assert(tfile('_menu.layout').includes('text "Build"') && tfile('_menu.layout').includes('text "Edit item"'), 'Build and Edit item tabs in the menu');
+assert(tfile('Menu.c').includes('[Livonia]') && tfile('Menu.c').includes('[Sakhal]'), 'catalog tags items from Livonia and Sakhal');
+assert(tfile('Server.c').includes('m_Build.Command(this, player, a);') && tfile('Server.c').includes('m_Build.Edit(this, player, a);'), 'server passes build and edit commands on');
+assert(tfile('Gameplay.c').includes('MyServerFun_Test_Builder.Get().Update('), 'the ghost follows your aim every frame');
+// objects the main mod places are known to the Build tab, so they can be moved
+const vo = JSON.parse(JSON.stringify(vp));
+vo.objects = [{ type: 'Land_Mil_Barracks1', pos: '4500 0 10200', ori: '45 0 0' }, { type: 'bad name', pos: '1 2 3' }, { type: 'rocks\\stone5.p3d', pos: '4510 300.5 10210', ori: '10 5 3', scale: 3, exact: true }];
+const vor = G.generate(vo, new Map(), null, { ownerIds: ['76561198000000099'] });
+const vb = vor.test.pboFiles.find((f) => f.path.endsWith('/Build.c')).data;
+assert(vb.includes('Add(0, "Land_Mil_Barracks1", "4500 0 10200", "45 0 0", 1, false);') && vb.includes('Add(2, "DZ\\\\rocks\\\\stone5.p3d", "4510 300.5 10210", "10 5 3", 3, true);') && !vb.includes('bad name'), 'adopted objects keep their rows in the mod');
+const textures = JSON.parse(JSON.stringify(vp));
+textures.assets = [{ path: 'data/hoodie_camo_co.paa', name: 'hoodie_camo_co.paa', size: 10 }];
+const tx = G.generate(textures, new Map(), null, { ownerIds: ['76561198000000099'] });
+assert(tx.test.pboFiles.find((f) => f.path.endsWith('/Builder.c')).data.includes('hoodie_camo_co.paa'), 'mod textures offered in Edit item');
+// adding the in-game save file (changes.json) to a project
+const TB = ctx.DZTestBuild;
+const mp2 = C.TEMPLATES['Clothing pack (retextures)']();
+const own = mp2.items[0].cls;
+mp2.objects = [{ type: 'Land_A', pos: '1 0 1', ori: '0 0 0' }, { type: 'Land_B', pos: '2 0 2', ori: '0 0 0' }, { type: 'Land_C', pos: '3 0 3', ori: '0 0 0' }];
+const save = {
+  version: 1, mod: G.modId(mp2), session: 's1', seq: 7, world: 'chernarusplus', saved: '2026-12-10 14:00:00',
+  objects: [
+    { id: 5, src: -1, type: 'DZ\\rocks\\stone5.p3d', pos: '4510.00 300.50 10210.00', ypr: '10.00 5.00 3.00', scale: 3.4 },
+    { id: 0, src: 2, type: 'Land_C', pos: '30.00 1.00 30.00', ypr: '90.00 0.00 0.00', scale: 1 },
+  ],
+  deleted: [0],
+  removed: [{ id: 1, seq: 3, type: 'Land_Wreck_Volha', what: '', pos: '100.00 5.00 200.00', radius: 0.5 }, { id: 2, seq: 4, type: '', what: 'nature', pos: '50.00 0.00 60.00', radius: 30 }],
+  edits: [
+    { id: 3, seq: 5, cls: own, parent: 'Hoodie_ColorBase', section: 'CfgVehicles', addon: 'DZ_Characters_Tops', key: 'weight', value: '1200' },
+    { id: 4, seq: 5, cls: own, parent: 'Hoodie_ColorBase', section: 'CfgVehicles', addon: '-', key: 'hiddenSelectionsTextures[]', value: `{"${G.modId(mp2)}\\data\\a_co.paa","#(argb,8,8,3)color(0.6,0.05,0.05,1,CO)"}` },
+    { id: 6, seq: 6, cls: own, parent: '-', section: 'CfgVehicles', addon: '-', key: 'varStackMax', value: '5' },
+    { id: 7, seq: 6, cls: 'AKM', parent: 'Rifle_Base', section: 'CfgWeapons', addon: 'DZ_Weapons_Firearms_AKM', key: 'weight', value: '2500' },
+    { id: 8, seq: 6, cls: 'AKM', parent: 'Rifle_Base', section: 'CfgWeapons', addon: 'DZ_Weapons_Firearms_AKM', key: 'itemSize[]', value: '{4,2}' },
+    { id: 9, seq: 6, cls: 'AKM', parent: 'Rifle_Base', section: 'CfgWeapons', addon: '-', key: 'weight', value: '2600' },
+  ],
+};
+const newOv = () => ({ cls: '', parent: '', section: 'CfgVehicles', addon: '', props: '', spawn: { enabled: false } });
+const mres = TB.mergeChanges(mp2, save, { mod: G.modId(mp2), newOverride: newOv });
+assert(mres.ok && mres.count === 11, 'changes merged: ' + mres.count + ' ' + mres.why);
+assert(mp2.objects.length === 3 && mp2.objects[0].type === 'Land_B' && mp2.objects[1].pos === '30 1 30' && mp2.objects[1].ori === '90 0 0', 'moved and deleted rows');
+assert(mp2.objects[2].type === 'DZ\\rocks\\stone5.p3d' && mp2.objects[2].pos === '4510 300.5 10210' && mp2.objects[2].scale === 3.4 && mp2.objects[2].exact === true, 'new rock row');
+assert(JSON.stringify(mres.done) === JSON.stringify({ session: 's1', seq: 7, ids: [5], rows: [2], remap: [-1, 0, 1] }), 'answer for the server: ' + JSON.stringify(mres.done));
+assert(mp2.removals.length === 2 && mp2.removals[0].type === 'Land_Wreck_Volha' && mp2.removals[1].what === 'nature' && mp2.removals[1].radius === 30, 'removals added');
+const it0 = mp2.items[0];
+assert(it0.weight === '1200' && it0.textures[0] === 'data/a_co.paa' && it0.textures[1].startsWith('#(argb') && /varStackMax = 5;/.test(it0.extra), 'own item edited');
+const akm2 = mp2.overrides.find((o) => o.cls === 'AKM');
+assert(akm2 && akm2.section === 'CfgWeapons' && akm2.parent === 'Rifle_Base' && akm2.addon === 'DZ_Weapons_Firearms_AKM' && akm2.props === 'weight = 2600;\nitemSize[] = {4,2};', 'vanilla change: ' + JSON.stringify(akm2 && akm2.props));
+const mcfg = G.generate(mp2, new Map()).pboFiles.find((f) => f.path === 'config.cpp').data;
+assert(mcfg.includes('class AKM: Rifle_Base') && mcfg.includes('weight = 2600;') && mcfg.includes('"DZ_Weapons_Firearms_AKM"') && mcfg.includes('varStackMax = 5;'), 'merged changes reach config.cpp');
+assert(TB.mergeChanges(mp2, save, { mod: G.modId(mp2), newOverride: newOv, last: { session: 's1', seq: 7 } }).count === 0, 'the same save is not added twice');
+assert(!TB.mergeChanges(mp2, Object.assign({}, save, { mod: 'Other' }), { mod: G.modId(mp2), newOverride: newOv }).ok, 'another mod\'s save file is refused');
+assert(TB.setLine('a = 1;\nweight = 3;', 'weight', '4') === 'a = 1;\nweight = 4;' && TB.setLine('', 'itemSize[]', '{1,2}') === 'itemSize[] = {1,2};', 'config line helper');
+// a value set in extra config replaces the one made from the fields
+const dup = C.TEMPLATES['Clothing pack (retextures)']();
+dup.items[0].weight = '500';
+dup.items[0].extra = 'weight = 900;';
+const dcfg = G.generate(dup, new Map()).pboFiles.find((f) => f.path === 'config.cpp').data;
+assert(dcfg.includes('weight = 900;') && !dcfg.includes('weight = 500;'), 'extra config wins over the fields');
 const D = ctx.DZTest;
 assert(D.rpcBase('A') !== D.rpcBase('B') && D.rpcBase('A') === D.rpcBase('A'), 'rpc ids per mod');
 console.log(failed ? `${failed} check(s) failed` : 'All checks passed');

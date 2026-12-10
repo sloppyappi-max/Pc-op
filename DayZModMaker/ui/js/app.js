@@ -102,7 +102,7 @@
     out.items = out.items.map((it) => withDefaults(C.makeItem(C.baseOf(it.base) || C.BASES[0], it.cls), it));
     out.overrides = out.overrides.map((o) => withDefaults(newOverride(), o));
     out.features.zones.list = out.features.zones.list.map((z) => withDefaults({ name: '', pos: '', radius: 100 }, z));
-    out.removals = out.removals.map((r) => withDefaults({ type: '', pos: '', radius: 30 }, r));
+    out.removals = out.removals.map((r) => withDefaults({ type: '', pos: '', radius: 30, what: '' }, r));
     out.modded.mods = out.modded.mods.map((m) => withDefaults({ name: '', id: '', client: true, on: true }, m));
     out.vehicles = out.vehicles.map((v) => withDefaults({ type: '', pos: '', ori: '0', parts: '' }, v));
     return out;
@@ -919,7 +919,7 @@
   function mapMarkers() {
     const out = [];
     const add = (kind, i, pos, extra) => { const c = posXZ(pos); if (c) out.push(Object.assign({ kind, i, x: c.x, z: c.z }, extra)); };
-    P.objects.forEach((o, i) => add('object', i, o.pos, { label: o.type || 'Object', yaw: yawOf(o.ori) }));
+    P.objects.forEach((o, i) => add('object', i, o.pos, { label: G.isModel(o.type || '') ? String(o.type).split(/[\\/]/).pop() : (o.type || 'Object'), yaw: yawOf(o.ori) }));
     P.vehicles.forEach((v, i) => add('vehicle', i, v.pos, { label: vehName(v.type) || v.type || 'Vehicle', yaw: yawOf(v.ori) }));
     if (P.features.airdrop.enabled) (P.features.airdrop.points || []).forEach((l, i) => { const d = G.dropPoints([l])[0]; if (d) out.push({ kind: 'drop', i, x: d.x, z: d.z, label: d.name || 'Airdrop' }); });
     P.removals.forEach((r, i) => add('removal', i, r.pos, { r: Number(r.radius) || 0, label: r.type ? 'Remove ' + r.type : `Clear ${Number(r.radius) || 0} m` }));
@@ -1108,16 +1108,20 @@
   }
   function mapTablesHtml() {
     const show = (kind, n) => `<button class="small ghost" data-act="map-show" data-v="${kind}:${n}" title="Show on the map" aria-label="Show on the map">⌖</button>`;
-    const objs = P.objects.length ? `<div class="scroll"><table><thead><tr><th>Class name</th><th>Position (x y z)</th><th>Rotation (yaw pitch roll)</th><th></th></tr></thead><tbody>
-        ${P.objects.map((o, n) => `<tr><td><input data-k="objects.${n}.type" value="${esc(o.type)}" list="classList" spellcheck="false" aria-label="Class name"></td>
+    const objs = P.objects.length ? `<div class="scroll"><table><thead><tr><th>Class name or rock/tree model</th><th>Position (x y z)</th><th>Rotation (yaw pitch roll)</th><th>Size</th><th title="Keep the exact height (sunk into the ground or floating) instead of standing on the ground">Exact height</th><th></th></tr></thead><tbody>
+        ${P.objects.map((o, n) => `<tr><td><input data-k="objects.${n}.type" value="${esc(o.type)}" list="classList" spellcheck="false" aria-label="Class name or model" title="${esc(o.type)}"></td>
           <td><input data-k="objects.${n}.pos" value="${esc(o.pos)}" spellcheck="false" aria-label="Position"></td>
           <td><input data-k="objects.${n}.ori" value="${esc(o.ori)}" spellcheck="false" aria-label="Rotation"></td>
+          <td style="width:80px"><input type="number" step="any" min="0.05" max="20" data-k="objects.${n}.scale" value="${esc(o.scale == null ? 1 : o.scale)}" aria-label="Size"></td>
+          <td style="width:70px;text-align:center"><input type="checkbox" data-t="bool" data-k="objects.${n}.exact" ${o.exact ? 'checked' : ''} aria-label="Exact height"></td>
           <td class="rb">${show('object', n)}<button class="small danger" data-act="del-obj" data-v="${n}" aria-label="Remove">✕</button></td></tr>`).join('')}
-      </tbody></table></div>` : '<p class="hint">Nothing placed yet. Pick <b>Place object</b> and click the map, add a row, or import from DayZ Editor.</p>';
-    const rms = P.removals.length ? `<div class="scroll"><table><thead><tr><th>Class name <small class="hint">(empty = everything)</small></th><th>Centre (x y z)</th><th>Radius (m)</th><th></th></tr></thead><tbody>
-        ${P.removals.map((r, n) => `<tr><td><input data-k="removals.${n}.type" value="${esc(r.type)}" list="classList" spellcheck="false" placeholder="everything" aria-label="Class name"></td>
+      </tbody></table></div>
+      <p class="hint">Rocks, cliffs, trees and bushes go in by their model file (like <code>DZ\\rocks\\stone5.p3d</code>); DayZ only lets mods place models from its rocks and plants folders. Build them in game with the Test menu (F8 → Build) and they land here.</p>` : '<p class="hint">Nothing placed yet. Pick <b>Place object</b> and click the map, add a row, import from DayZ Editor, or build in game with the Test menu (F8 → Build).</p>';
+    const rms = P.removals.length ? `<div class="scroll"><table><thead><tr><th>Class name or model <small class="hint">(empty = everything)</small></th><th>Centre (x y z)</th><th>Radius (m)</th><th>What goes (when empty)</th><th></th></tr></thead><tbody>
+        ${P.removals.map((r, n) => `<tr><td><input data-k="removals.${n}.type" value="${esc(r.type)}" list="classList" spellcheck="false" placeholder="everything" aria-label="Class name" title="${esc(r.type)}"></td>
           <td><input data-k="removals.${n}.pos" value="${esc(r.pos)}" spellcheck="false" aria-label="Centre"></td>
           <td style="width:120px"><input type="number" step="any" min="0" data-k="removals.${n}.radius" value="${esc(r.radius)}" aria-label="Radius"></td>
+          <td style="width:200px"><select data-k="removals.${n}.what" aria-label="What goes" ${String(r.type || '').trim() ? 'disabled' : ''}><option value="" ${r.what === 'nature' ? '' : 'selected'}>Everything</option><option value="nature" ${r.what === 'nature' ? 'selected' : ''}>Trees, bushes, rocks</option></select></td>
           <td class="rb">${show('removal', n)}<button class="small danger" data-act="del-rm" data-v="${n}" aria-label="Remove">✕</button></td></tr>`).join('')}
       </tbody></table></div>` : '<p class="hint">Nothing removed. Use <b>Remove object</b> or <b>Clear area</b> on the map.</p>';
     return `<div class="card wide"><h3>Placed objects <span class="n">${P.objects.length}</span></h3>${objs}
@@ -1425,8 +1429,11 @@
     const [w, h] = num(p.size || '1 1');
     // exact sizes are pixels on a 1920 x 1080 screen; the picture scales with its width
     const u = (v, exact) => (exact === '1' ? `calc(${v} * 100cqw / 1920)` : `${v * 100}%`);
-    const st = [p.halign === 'right_ref' ? `right:${u(x, p.hexactpos)}` : `left:${u(x, p.hexactpos)}`,
-      `top:${u(y, p.vexactpos)}`, `width:${u(w, p.hexactsize)}`, `height:${u(h, p.vexactsize)}`];
+    const left = p.halign === 'right_ref' ? `right:${u(x, p.hexactpos)}`
+      : p.halign === 'center_ref' ? `left:calc(50% + ${u(x, p.hexactpos)} - ${u(w, p.hexactsize)} / 2)` : `left:${u(x, p.hexactpos)}`;
+    const top = p.valign === 'bottom_ref' ? `bottom:${u(y, p.vexactpos)}`
+      : p.valign === 'center_ref' ? `top:calc(50% + ${u(y, p.vexactpos)} - ${u(h, p.vexactsize)} / 2)` : `top:${u(y, p.vexactpos)}`;
+    const st = [left, top, `width:${u(w, p.hexactsize)}`, `height:${u(h, p.vexactsize)}`];
     const bg = (sample.bg || {})[n.name];
     if (bg) st.push(`background:${bg}`);
     else if (p.color && n.type === 'PanelWidgetClass') {
@@ -1435,7 +1442,7 @@
     }
     if (p['exact text size']) st.push(`font-size:calc(${p['exact text size']} * 100cqw / 1920)`);
     if (p['text halign'] === 'center') st.push('justify-content:center;text-align:center');
-    if (p.visible === '0') st.push('display:none');
+    if (p.visible === '0' || (sample.hide || []).includes(n.name)) st.push('display:none');
     const s = sample[n.name];
     let inner = '';
     if (n.type === 'TextListboxWidgetClass') inner = (s || []).map((row, k) => `<div class="${k === (sample.sel || {})[n.name] ? 'sel' : ''}">${esc(row)}</div>`).join('');
@@ -1459,11 +1466,32 @@
       you_text: 'YOU   (F8: Test menu)\nSurvivor\nHealth 100 / 100    Blood 5000 / 5000    Shock 100 / 100\nFood 1543 / 20000    Water 2310 / 5000    Stamina 100 / 100\nHeat comfort 0.2    Wet 0    Bleeding 0    Legs OK\nSick: none    God mode: off\nIn hands: KA-M (AKM)  100 / 100  chamber loaded  magazine 30 / 30\nPosition 4521.3 / 10213.8  height 341.2',
       target_text: 'LOOKING AT\nInfected  (ZmbM_HermitSkinny_Beige)\nDistance 23.4 m\nHealth 40 / 100  (Damaged)\nAiming at Head  0 / 100\nAttachments 2    Items inside 3',
       log_text: 'LAST HITS\n14:02:11  You hit Infected (ZmbM_HermitSkinny_Beige) in Head with KA-M [Bullet_762x39]: -60 health, -0 blood, -100 shock, 23.4 m. Left 40\n14:01:58  Infected (ZmbM_HermitSkinny_Beige) hit you in Torso with bare hands: -4.5 health, -50 blood, -10 shock, 1.2 m. Left 95.5',
+      hide: ['build_bg'],
     };
+    const building = {
+      target_text: 'LOOKING AT\nRock  (stone5)\nModel DZ\\rocks\\stone5.p3d\nDistance 18.2 m',
+      build_text: 'BUILDING  stone5\nLeft / Right arrow: turn (135)     Up / Down arrow: raise or sink into the ground (-2.40 m)\n[  ]: tilt (12)     ;  \': lean (0)     -  =: size (340%)     Shift: slower\nHome: follow my aim (on)     End: straighten     Insert: place here     Delete: stop     F8: menu',
+      hide: ['you_bg', 'log_bg'],
+    };
+    const tabs = (window.DZTest && window.DZTest.TABS) || [];
+    const order = (window.DZTest && window.DZTest.ORDER) || tabs.map((t, i) => i);
+    const buildTab = order.indexOf(tabs.indexOf('Build'));
+    const bt = window.DZTestBuild || {};
+    const buildMenu = buildTab < 0 ? null : {
+      cats: bt.BUILD_CATS || [], sel: { cats: 1, list: 0 }, bg: { [`tab${tabs.indexOf('Build')}_bg`]: 'rgb(52,92,150)' },
+      list: ['Bunker   (Land_Underground_Entrance)   [Livonia]', 'Military tent   (Land_Mil_Tent_Big1_1)', 'Guard tower   (Land_Mil_Tower_Small)', 'Barracks   (Land_Mil_Barracks1)', 'Concrete wall   (Land_Mil_WallConcrete_2m)', 'Check point   (Land_Mil_CheckPoint)'],
+      search: 'bunker', btn0_t: 'Build it', btn1_t: 'Move what I look at', btn2_t: 'Delete what I look at', btn3_t: 'Undo',
+      info: 'Buildings and objects from every map, Livonia and Sakhal included.\n\nBuild it shows a see-through copy that follows your aim. Close the menu and steer it with the arrow keys; Insert places it. Each one is saved for your mod.',
+      status: 'Placed Land_Underground_Entrance. Saved for your mod (3 changes). Undo takes it back.',
+    };
+    if (buildMenu) for (let k = 0; k < tabs.length; k++) if (k !== tabs.indexOf('Build')) buildMenu.bg[`tab${k}_bg`] = '';
     return `<p class="hint">Drawn from the menu's layout files with sample numbers. DayZ draws it with its own fonts, so it looks a little different in game.</p>
       <div class="tm-screen">${layoutHtml(parseLayout(lay('menu')), menu)}</div>
       <p class="hint">The stats overlay while the menu is closed:</p>
-      <div class="tm-screen game">${layoutHtml(parseLayout(lay('hud')), hud)}</div>`;
+      <div class="tm-screen game">${layoutHtml(parseLayout(lay('hud')), hud)}</div>
+      ${buildMenu ? `<p class="hint">The Build tab, and building: a see-through copy follows your aim until you place it.</p>
+      <div class="tm-screen">${layoutHtml(parseLayout(lay('menu')), buildMenu)}</div>
+      <div class="tm-screen game">${layoutHtml(parseLayout(lay('hud')), building)}</div>` : ''}`;
   }
 
   R.test = () => {
@@ -1488,6 +1516,7 @@
         <div id="quickBox">${quickHtml()}</div>
       </div>
       ${testMenuCard(r)}
+      ${gameChangesCard()}
       <div class="card"><h3>Step by step</h3>
         <ol class="steps">
           <li><div><b>Build it</b>${isBuilt ? ` <span class="okt">done at ${esc(built.at)}</span>` : ''}</div><button data-act="build" ${r.errors.length ? 'disabled' : ''}>${isBuilt ? 'Build again' : 'Build mod'}</button></li>
@@ -1885,6 +1914,15 @@
     },
     'choose-path': async (v) => { const r = await act(() => call('paths.choose', { which: v })); if (r) { paths = r; renderEditor(); } },
     detect: async () => { const r = await act(() => call('paths.detect')); if (r) { paths = r; renderEditor(); toast('Searched your Steam libraries'); } },
+    'gc-check': () => { gameChanges = null; const b = $('#gcBox'); if (b) b.innerHTML = gcHtml(); refreshGc(); },
+    'gc-add': async () => { await act(() => pullGameChanges(false)); if (ui.sec === 'test') renderEditor(); },
+    'gc-discard': async () => {
+      const g = gameChanges;
+      if (!g || !g.data || !(await ask('Throw away what you built and edited in game since the last import? It stays in the running game until the server restarts, but it won\'t be added to your mod.'))) return;
+      await runStep('test.imported', { done: { session: String(g.data.session || ''), seq: Number(g.data.seq) || 0, ids: [], rows: [], remap: null } }, false);
+      gameChanges = null;
+      if (ui.sec === 'test') renderEditor();
+    },
     'install-server': () => runStep('install.server', { test: !!(last && last.test) }),
     'install-game': () => runStep('install.game', { test: !!(last && last.test) }),
     prepare: async () => { if (await ask('Change serverDZ.cfg for local testing (verifySignatures = 0, BattlEye = 0)? A backup is made first.')) runStep('test.prepare'); },
@@ -1923,7 +1961,7 @@
     'logs', 'convert', 'del-item', 'clear-obj', 'loot-server', 'loot-pick', 'loot-files', 'loot-page', 'loot-mul', 'loot-life', 'loot-off', 'loot-reset-all',
     'cfg-load', 'cfg-save', 'cfg-clear', 'stop-server', 'restore-server', 'quick', 'quick-join', 'quick-cancel', 'publish', 'associate',
     'clear-rm', 'map-tool', 'map-fit', 'map-go', 'map-show', 'map-del', 'map-pic', 'map-pic-del', 'mod-link', 'ws-find', 'show-file',
-    'srv-setup', 'srv-start', 'srv-play', 'map-initc', 'veh-map', 'ev-server', 'ev-pick', 'glob-load', 'glob-save', 'glob-clear']);
+    'srv-setup', 'srv-start', 'srv-play', 'map-initc', 'veh-map', 'ev-server', 'ev-pick', 'glob-load', 'glob-save', 'glob-clear', 'gc-check', 'gc-add', 'gc-discard']);
 
   editor.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
@@ -2127,6 +2165,8 @@
   }
   let building = false;
   async function build() {
+    // what was built and edited in game goes into the mod first
+    if (DESKTOP && !building) await pullGameChanges(true);
     const r = gen();
     if (r.errors.length) { go('build'); toast('Fix the red items first'); return false; }
     if (!DESKTOP) {
@@ -2147,6 +2187,100 @@
       if (ui.sec !== 'test' && ui.sec !== 'modded') go('build'); else renderEditor();
       return true;
     } finally { building = false; }
+  }
+
+  // ------------------------------------------------------------ changes made in game (Test menu: Build and Edit item tabs)
+  // The test server saves them to profiles\<mod>_Test\changes.json; they're added to the project here.
+  let gameChanges = null;   // { running, waiting, data, count } or null when not read yet
+  let gcReading = false;
+  const TB = window.DZTestBuild;
+  function gcAlready(d) {
+    const last = (P.testMenu && P.testMenu.imported) || {};
+    return !!last.session && last.session === d.session && Number(d.seq) <= Number(last.seq);
+  }
+  function gcCounts(d) {
+    const objs = d.objects || [];
+    return {
+      added: objs.filter((o) => !(o.src >= 0)).length, moved: objs.filter((o) => o.src >= 0).length,
+      deleted: (d.deleted || []).length, removed: (d.removed || []).length, edits: (d.edits || []).length,
+    };
+  }
+  async function readGameChanges() {
+    if (!DESKTOP || !(paths && paths.server.ok) || !P.testMenu.enabled) { gameChanges = null; return null; }
+    try {
+      const r = await call('test.changes', { mod: mod() });
+      let data = null;
+      try { data = r && r.text ? JSON.parse(r.text) : null; } catch (e) { data = null; }
+      if (data && String(data.mod || '').toLowerCase() !== mod().toLowerCase()) data = null;
+      const c = data && !gcAlready(data) ? gcCounts(data) : null;
+      const count = c ? c.added + c.moved + c.deleted + c.removed + c.edits : 0;
+      gameChanges = { running: !!(r && r.running), waiting: !!(r && r.waiting), data, counts: c, count };
+    } catch (e) {
+      gameChanges = { running: false, waiting: false, data: null, counts: null, count: 0, error: e.message };
+    }
+    return gameChanges;
+  }
+  // adds the in-game changes to the project; auto: quietly, before a build
+  async function pullGameChanges(auto) {
+    const g = await readGameChanges();
+    if (!g || !g.data) return false;
+    if (g.waiting) {
+      if (!auto) notify('Your test server is still taking in the last changes. Try again in a few seconds.', 'w');
+      return false;
+    }
+    if (!g.count) {
+      // nothing new: a stopped server's old save file can go
+      if (!g.running) { try { await call('test.imported', { mod: mod() }); } catch (e) { /* not important */ } }
+      return false;
+    }
+    const res = TB.mergeChanges(P, g.data, { mod: mod(), newOverride, last: P.testMenu.imported });
+    if (!res.ok) { notify(res.why, 'w'); return false; }
+    P.testMenu.imported = { session: String(g.data.session || ''), seq: Number(g.data.seq) || 0 };
+    touch();
+    changed(true);
+    try {
+      const out = await call('test.imported', { mod: mod(), done: res.done });
+      if (!auto) notifyResult(out);
+    } catch (e) { notify(e.message, 'e'); }
+    notify(`Added what you changed in game to ${mod()}: ${res.lines.join('; ')}.`);
+    toast(`Added ${res.count} change${res.count === 1 ? '' : 's'} from the game`);
+    gameChanges = null;
+    if (mapCtl) mapCtl.draw();
+    return true;
+  }
+  function gcHtml() {
+    const g = gameChanges;
+    if (!paths || !paths.server.ok) return '<p class="hint">Set your DayZ Server folder above first.</p>';
+    if (!g) return '<p class="hint">Checking your test server…</p>';
+    if (g.error) return `<div class="msg w">${esc(g.error)}</div>`;
+    const check = '<button class="small" data-act="gc-check">Check again</button>';
+    if (!g.count) {
+      return `<p class="hint">Nothing new yet. What you build, move, delete or edit in game (F8 → <b>Build</b> and <b>Edit item</b>) is saved on your server and shows here.</p><div class="row">${check}</div>`;
+    }
+    const c = g.counts;
+    const part = (n, one, many) => (n ? `<li><b>${n}</b> ${n === 1 ? one : many}</li>` : '');
+    return `<p>Saved on your server${g.data.saved ? ` at ${esc(g.data.saved)}` : ''}${g.data.world ? ` (${esc(g.data.world)})` : ''}:</p>
+      <ul class="gc">${part(c.added, 'new object (building, rock or tree)', 'new objects (buildings, rocks, trees)')}${part(c.moved, 'of your mod\'s objects moved, turned or resized', 'of your mod\'s objects moved, turned or resized')}${part(c.deleted, 'of your mod\'s objects deleted', 'of your mod\'s objects deleted')}${part(c.removed, 'map object removal or cleared area', 'map object removals and cleared areas')}${part(c.edits, 'item setting (looks, weight, size…)', 'item settings (looks, weight, size…)')}</ul>
+      ${g.waiting ? '<div class="msg w">The server is still taking in the last changes; wait a few seconds.</div>' : ''}
+      <div class="row"><button class="primary" data-act="gc-add" ${g.waiting ? 'disabled' : ''}>Add to my mod</button><button data-act="gc-discard">Discard</button>${check}</div>`;
+  }
+  function refreshGc() {
+    if (gcReading) return;
+    gcReading = true;
+    readGameChanges().finally(() => {
+      gcReading = false;
+      const box = $('#gcBox');
+      if (box) box.innerHTML = gcHtml();
+    });
+  }
+  function gameChangesCard() {
+    if (!P.testMenu.enabled) return '';
+    // shows what was read last, and reads the server's file again
+    setTimeout(refreshGc, 0);
+    return `<div class="card"><h3>Changes made in game</h3>
+      <div id="gcBox">${gcHtml()}</div>
+      <p class="hint">New objects go to the Map editor, removed map objects to its removals, item looks and settings to your items or to Change vanilla. Quick test and Build add them for you. The ground's own shape (height, rivers, roads) is part of the map, so it can't be changed by a mod.</p>
+    </div>`;
   }
 
   // ------------------------------------------------------------ quick test, server status, live logs (desktop)

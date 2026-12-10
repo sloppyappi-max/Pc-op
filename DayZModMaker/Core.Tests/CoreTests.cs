@@ -438,3 +438,40 @@ public class WorkshopTests
         Assert.Throws<InvalidDataException>(() => ModFiles.WriteServerFile(t.Path, "../x.bat", "c"));
     }
 }
+
+public class GameChangesTests
+{
+    [Fact]
+    public void ReadsTheServersSaveFileAndAnswersIt()
+    {
+        using var t = new TempDir();
+        Assert.Null(GameChanges.Read(t.Path, "MyMod"));
+        var folder = t.Sub("profiles", "MyMod_Test");
+        Directory.CreateDirectory(folder);
+        Assert.Equal(System.IO.Path.Combine(folder, "changes.json"), GameChanges.ChangesPath(t.Path, "MyMod"));
+
+        // half-written or broken files are ignored until they're whole
+        File.WriteAllText(System.IO.Path.Combine(folder, "changes.json"), "{\"mod\": \"MyMod\", \"seq\"");
+        Assert.Null(GameChanges.Read(t.Path, "MyMod"));
+        File.WriteAllText(System.IO.Path.Combine(folder, "changes.json"), "{\"mod\": \"MyMod\", \"seq\": 4, \"objects\": []}");
+        Assert.Contains("\"seq\": 4", GameChanges.Read(t.Path, "MyMod"));
+
+        GameChanges.WriteImported(t.Path, "MyMod", "{\"session\": \"s\", \"seq\": 4, \"ids\": [], \"rows\": []}");
+        Assert.True(File.Exists(GameChanges.ImportedPath(t.Path, "MyMod")));
+        Assert.False(File.Exists(GameChanges.ImportedPath(t.Path, "MyMod") + ".tmp"));
+        Assert.Throws<InvalidDataException>(() => GameChanges.WriteImported(t.Path, "MyMod", "{\"session\": \"s\"}"));
+
+        var log = GameChanges.Clear(t.Path, "MyMod");
+        Assert.Equal(2, log.Count);
+        Assert.False(File.Exists(GameChanges.ChangesPath(t.Path, "MyMod")));
+        Assert.Empty(GameChanges.Clear(t.Path, "MyMod"));
+    }
+
+    [Fact]
+    public void RefusesModNamesThatLeaveTheFolder()
+    {
+        using var t = new TempDir();
+        Assert.Throws<ArgumentException>(() => GameChanges.ChangesPath(t.Path, "..\\x"));
+        Assert.Throws<ArgumentException>(() => GameChanges.Read(t.Path, "a/b"));
+    }
+}

@@ -44,12 +44,14 @@
   const list = (name, pos) => (d) => node('TextListboxWidgetClass', name, [...pos, ['style', 'Editor'], ['lines', 20], ['font', FONT], ['"exact text"', 1], ['"exact text size"', 16]], null, d);
   const edit = (name, pos) => (d) => node('EditBoxWidgetClass', name, [...pos, ['text', '""'], ['"exact text"', 1], ['"no focus"', 0], ['font', '"gui/fonts/Metron"'], ['style', 'Editor']], null, d);
 
-  const TABS = ['Spawn', 'Player & world', 'Your mod', 'Reset', 'Stats', 'Damage log'];
+  // tab numbers stay the same; ORDER is how they're shown, left to right
+  const TABS = ['Spawn', 'Player & world', 'Your mod', 'Reset', 'Stats', 'Damage log', 'Build', 'Edit item'];
+  const ORDER = [0, 6, 7, 1, 2, 3, 4, 5];
   function menuLayout(T, title) {
     const kids = [
       text('title', rel(0.012, 0.012, 0.8, 0.045), 20, title),
       button('closebtn', rel(0.93, 0.012, 0.058, 0.045), 'Close', '0.35 0.12 0.12 1'),
-      ...TABS.map((t, i) => button('tab' + i, rel((0.012 + i * 0.163).toFixed(3), 0.07, 0.155, 0.05), t)),
+      ...ORDER.map((t, slot) => button('tab' + t, rel((0.012 + slot * 0.1225).toFixed(4), 0.07, 0.117, 0.05), TABS[t])),
       list('cats', rel(0.012, 0.135, 0.17, 0.71)),
       text('search_label', rel(0.19, 0.135, 0.075, 0.045), 16, 'Search'),
       edit('search', rel(0.27, 0.135, 0.37, 0.045)),
@@ -68,6 +70,7 @@
         box('you', exact(10, 10, 420, 250)),
         box('log', exact(10, 270, 640, 170)),
         box('target', exact(10, 110, 440, 360), [['halign', 'right_ref']]),
+        box('build', exact(0, 30, 900, 130), [['halign', 'center_ref'], ['valign', 'bottom_ref']]),
       ], 0);
   }
 
@@ -93,6 +96,12 @@ class ${T}_Data
 	static bool s_Hud = true;
 	static bool s_Paused;
 	static ref array<string> s_Log;
+	static Object s_LookObj;
+	static string s_Ghost = "";
+	static int s_GhostVersion;
+	static string s_Built = "";
+	static int s_BuiltVersion;
+	static string s_BuildHelp = "";
 
 	static void Receive(string kind, string text)
 	{
@@ -123,6 +132,66 @@ ${live ? '\t\t\tApplyFlags(text);\n' : ''}		}
 			s_Log = new array<string>;
 			s_LogVersion++;
 		}
+		else if (kind == "ghost")
+		{
+			s_Ghost = text;
+			s_GhostVersion++;
+		}
+		else if (kind == "built")
+		{
+			s_Built = text;
+			s_BuiltVersion++;
+		}
+		else if (kind == "hide" || kind == "clear" || kind == "tex")
+			MapChange(kind, text);
+	}
+
+	// the server changed the map or an item's looks: do the same in this game
+	static void MapChange(string kind, string text)
+	{
+		array<string> a = new array<string>;
+		text.Split("|", a);
+		if (kind == "hide" && a.Count() >= 2)
+		{
+			string at = a[0];
+			${T}_World.RemoveAt(P(at), a[1], 0.75, true);
+		}
+		else if (kind == "clear" && a.Count() >= 3)
+		{
+			string centre = a[0];
+			string radius = a[1];
+			${T}_World.Clear(P(centre), radius.ToFloat() / 100, a[2] == "1", true);
+		}
+		else if (kind == "tex" && a.Count() >= 4)
+		{
+			string low = a[0];
+			string high = a[1];
+			string index = a[2];
+			EntityAI e = EntityAI.Cast(GetGame().GetObjectByNetworkId(low.ToInt(), high.ToInt()));
+			if (e)
+				e.SetObjectTexture(index.ToInt(), a[3]);
+		}
+	}
+
+	// positions and angles travel as whole centimetres (hundredths of a degree), so nothing is rounded away
+	static string V(vector v)
+	{
+		int x = Math.Round(v[0] * 100);
+		int y = Math.Round(v[1] * 100);
+		int z = Math.Round(v[2] * 100);
+		return x.ToString() + " " + y.ToString() + " " + z.ToString();
+	}
+
+	static vector P(string s)
+	{
+		array<string> n = new array<string>;
+		s.Split(" ", n);
+		if (n.Count() < 3)
+			return vector.Zero;
+		string a = n[0];
+		string b = n[1];
+		string c = n[2];
+		return Vector(a.ToFloat() / 100, b.ToFloat() / 100, c.ToFloat() / 100);
 	}
 
 	static void AddLog(string line)
@@ -253,9 +322,11 @@ class ${T}_Server
 	protected int m_Hour;
 	protected int m_Minute;
 	protected bool m_Storm;
+	protected ref ${T}_Build m_Build;
 
 	void ${T}_Server()
 	{
+		m_Build = new ${T}_Build();
 		m_Allowed = new array<string>;
 ${ids.map((id) => `\t\tm_Allowed.Insert(${es(id)});\n`).join('')}		m_View = new map<string, string>;
 		m_Look = new map<string, Object>;
@@ -306,6 +377,9 @@ ${ids.map((id) => `\t\tm_Allowed.Insert(${es(id)});\n`).join('')}		m_View = new 
 	{
 		if (!player || !sender || !player.GetIdentity() || player.GetIdentity().GetId() != sender.GetId())
 			return;
+		// every game copies the map objects removed this session, whoever uses the menu
+		if (cmd == "hello" && arg == "game")
+			m_Build.OnConnect(this, player);
 		if (!Allowed(sender))
 		{
 			Tell(player, "This Test menu only works for the Steam IDs it was built for.");
@@ -314,7 +388,11 @@ ${ids.map((id) => `\t\tm_Allowed.Insert(${es(id)});\n`).join('')}		m_View = new 
 		string id = sender.GetPlainId();
 		array<string> a = new array<string>;
 		arg.Split("|", a);
-		if (cmd == "hello")
+		if (cmd == "build")
+			m_Build.Command(this, player, a);
+		else if (cmd == "edit")
+			m_Build.Edit(this, player, a);
+		else if (cmd == "hello")
 		{
 			if (!m_View.Contains(id))
 				m_View.Set(id, "hud");
@@ -942,7 +1020,10 @@ ${live.length ? `		if (a.Count() < 2)
 		bool all = what == "all";
 		string done = "";
 		if (all || what == "spawns")
-			done += "Removed " + DeleteSpawned().ToString() + " spawned things. ";
+		{
+			int removedSpawns = DeleteSpawned();
+			done += "Removed " + removedSpawns.ToString() + " spawned things. ";
+		}
 		if (all || what == "world")
 		{
 			RestoreDate();
@@ -1430,6 +1511,7 @@ modded class MissionGameplay
 			else
 				${T}_Data.SetView("off");
 		}
+		${T}_Builder.Get().Update(timeslice, menuOpen);
 		m_${T}_Hud.Update(menuOpen);
 	}
 
@@ -1461,7 +1543,7 @@ modded class MissionGameplay
 			for (int i = 0; i < hits.Count(); i++)
 			{
 				Object o = hits.Get(i);
-				if (!o || o == player)
+				if (!o || o == player || o == ${T}_Builder.Get().Ghost())
 					continue;
 				EntityAI ent = EntityAI.Cast(o);
 				if (ent && ent.GetHierarchyRootPlayer() == player)
@@ -1477,8 +1559,11 @@ modded class MissionGameplay
 		{
 			target.GetNetworkID(low, high);
 			type = target.GetType();
+			if (type == "")
+				type = ${T}_World.Label(target.GetShapeName());
 		}
 		${T}_Data.s_LookType = type;
+		${T}_Data.s_LookObj = target;
 		string key = low.ToString() + "|" + high.ToString() + "|" + comp.ToString();
 		if (key == m_${T}_LookKey)
 			return;
@@ -1495,6 +1580,8 @@ class ${T}_Hud
 	protected TextWidget m_You;
 	protected TextWidget m_Target;
 	protected TextWidget m_Log;
+	protected Widget m_BuildBox;
+	protected TextWidget m_Build;
 	protected int m_LogVersion = -1;
 
 	void ${T}_Hud()
@@ -1506,6 +1593,8 @@ class ${T}_Hud
 		m_You = TextWidget.Cast(m_Root.FindAnyWidget("you_text"));
 		m_Target = TextWidget.Cast(m_Root.FindAnyWidget("target_text"));
 		m_Log = TextWidget.Cast(m_Root.FindAnyWidget("log_text"));
+		m_BuildBox = m_Root.FindAnyWidget("build_bg");
+		m_Build = TextWidget.Cast(m_Root.FindAnyWidget("build_text"));
 	}
 
 	void ~${T}_Hud()
@@ -1518,10 +1607,27 @@ class ${T}_Hud
 	{
 		if (!m_Root)
 			return;
+		// the building keys show even with the stats overlay off
+		string help = ${T}_Data.s_BuildHelp;
+		bool building = help != "" && !hidden;
 		bool show = ${T}_Data.s_Hud && !hidden;
-		m_Root.Show(show);
+		m_Root.Show(show || building);
+		if (m_BuildBox)
+			m_BuildBox.Show(building);
+		if (m_Build && building)
+			m_Build.SetText(help);
+		Widget youBox = m_Root.FindAnyWidget("you_bg");
+		Widget logBox = m_Root.FindAnyWidget("log_bg");
+		if (youBox)
+			youBox.Show(show);
+		if (logBox)
+			logBox.Show(show);
 		if (!show)
+		{
+			if (m_TargetBox)
+				m_TargetBox.Show(false);
 			return;
+		}
 		if (m_You)
 			m_You.SetText("YOU   (${KEY}: Test menu)\\n" + ${T}_Data.s_You);
 		string target = ${T}_Data.s_Target;
@@ -1567,6 +1673,7 @@ class ${T}_Catalog
 	static ref array<string> s_Label;
 	static ref array<string> s_Search;
 	static ref array<int> s_Cat;
+	static ref array<int> s_Build;
 
 	static void Build()
 	{
@@ -1576,6 +1683,7 @@ class ${T}_Catalog
 		s_Label = new array<string>;
 		s_Search = new array<string>;
 		s_Cat = new array<int>;
+		s_Build = new array<int>;
 		Add("CfgWeapons", 1);
 		Add("CfgMagazines", 2);
 		Add("CfgVehicles", -1);
@@ -1589,24 +1697,60 @@ class ${T}_Catalog
 			string cls;
 			GetGame().ConfigGetChildName(root, i, cls);
 			string path = root + " " + cls;
-			if (GetGame().ConfigGetInt(path + " scope") != 2)
+			int scope = GetGame().ConfigGetInt(path + " scope");
+			if (scope < 1)
 				continue;
 			int c = cat;
 			if (c < 0)
 				c = Kind(path);
 			if (c < 0)
 				continue;
-			string name;
+			// buildings and map objects are often scope 1; items need scope 2 to be spawnable
+			string model = "";
+			GetGame().ConfigGetText(path + " model", model);
+			if (scope < 2 && (c != 9 || model == ""))
+				continue;
+			string name = "";
 			GetGame().ConfigGetText(path + " displayName", name);
 			if (name == "")
 				name = cls;
-			string search = name + " " + cls;
+			string lowModel = model;
+			lowModel.ToLower();
+			string where = "";
+			if (lowModel.Contains("_bliss") || lowModel.Contains("enoch"))
+				where = "   [Livonia]";
+			else if (lowModel.Contains("_sakhal"))
+				where = "   [Sakhal]";
+			string search = name + " " + cls + where;
 			search.ToLower();
 			s_Class.Insert(cls);
-			s_Label.Insert(name + "   (" + cls + ")");
+			s_Label.Insert(name + "   (" + cls + ")" + where);
 			s_Search.Insert(search);
 			s_Cat.Insert(c);
+			s_Build.Insert(Group(c, cls));
 		}
+	}
+
+	// Build tab groups for buildings and objects: 1 bunkers & military, 2 buildings, 3 walls & fences, 4 wrecks, 5 other
+	static int Group(int c, string cls)
+	{
+		if (c != 9)
+			return 0;
+		string low = cls;
+		low.ToLower();
+		array<string> military = {"bunker", "underground", "pillbox", "dugout", "trench", "mil_", "military", "hbarrier", "tank", "sandbag", "camonet", "guardhouse", "watchtower", "barracks"};
+		foreach (string m : military)
+		{
+			if (low.Contains(m))
+				return 1;
+		}
+		if (low.Contains("wreck"))
+			return 4;
+		if (low.Contains("wall") || low.Contains("fence") || low.Contains("gate"))
+			return 3;
+		if (low.IndexOf("land_") == 0)
+			return 2;
+		return 5;
 	}
 
 	// 3 clothing, 4 food & drink, 5 items & tools, 6 vehicles, 7 infected, 8 animals, 9 buildings & objects, -1 skip
@@ -1653,6 +1797,7 @@ class ${T}_Menu extends UIScriptedMenu
 	protected int m_SeenFlags = -1;
 	protected string m_SeenStatus = "";
 	protected string m_SeenStats = "";
+	protected int m_SeenBuilt = -1;
 
 	override Widget Init()
 	{
@@ -1726,6 +1871,11 @@ class ${T}_Menu extends UIScriptedMenu
 		m_Rows.Insert(value);
 	}
 
+	int RowCount()
+	{
+		return m_Rows.Count();
+	}
+
 	void AddModItem(string cls)
 	{
 		int i = ${T}_Catalog.s_Class.Find(cls);
@@ -1739,7 +1889,7 @@ class ${T}_Menu extends UIScriptedMenu
 	{
 		m_Tab = tab;
 		m_Cat = 0;
-		for (int i = 0; i < 6; i++)
+		for (int i = 0; i < 8; i++)
 		{
 			Widget bg = layoutRoot.FindAnyWidget("tab" + i.ToString() + "_bg");
 			if (!bg)
@@ -1750,16 +1900,30 @@ class ${T}_Menu extends UIScriptedMenu
 				bg.SetColor(ARGB(255, 41, 51, 69));
 		}
 		m_Cats.ClearItems();
-${CATS.map((list, t) => list.map((c) => `\t\tif (tab == ${t})\n\t\t\tm_Cats.AddItem(${es(c)}, null, 0);\n`).join('')).join('')}		m_Cats.SelectRow(0);
-		bool search = tab == 0 || tab == 1 || tab == 5;
+${CATS.map((list, t) => list.map((c) => `\t\tif (tab == ${t})\n\t\t\tm_Cats.AddItem(${es(c)}, null, 0);\n`).join('')).join('')}		if (tab == 6)
+			${T}_BuildTab.Cats(m_Cats);
+		if (tab == 7)
+		{
+			${T}_EditTab.Cats(m_Cats);
+			${T}_EditTab.Target(false);
+		}
+		m_Cats.SelectRow(0);
+		bool search = tab == 0 || tab == 1 || tab == 5 || tab == 6 || tab == 7;
 		m_Search.Show(search);
 		m_SearchLabel.Show(search);
-		if (tab == 1)
+		if (tab == 1 || tab == 7)
 			m_SearchLabel.SetText("Value");
 		else
 			m_SearchLabel.SetText("Search");
 		m_Search.SetText("");
-		if (tab == 0)
+		if (tab == 6)
+		{
+			Buttons("Build it", "Move what I look at", "Delete what I look at", "Undo");
+			${T}_Data.Send("build", "list");
+		}
+		else if (tab == 7)
+			Buttons("Use it / Change it", "Use what I look at", "Use what's in my hands", "");
+		else if (tab == 0)
 			Buttons("In hands", "In inventory", "On the ground", "Where I look");
 		else if (tab == 1 || tab == 3)
 			Buttons("Do it", "", "", "");
@@ -1781,6 +1945,17 @@ ${CATS.map((list, t) => list.map((c) => `\t\tif (tab == ${t})\n\t\t\tm_Cats.AddI
 		m_SeenStats = "";
 		string q = m_Search.GetText();
 		q.ToLower();
+		if (m_Tab == 6)
+		{
+			m_SeenBuilt = ${T}_Data.s_BuiltVersion;
+			${T}_BuildTab.Fill(this, m_Cat, q);
+			return;
+		}
+		if (m_Tab == 7)
+		{
+			${T}_EditTab.Fill(this, m_Cat, q);
+			return;
+		}
 		if (m_Tab == 0)
 		{
 			if (m_Cat == 0)
@@ -1804,7 +1979,7 @@ ${items.length ? items.map((c) => `\t\t\t\tAddModItem(${es(c)});\n`).join('') : 
 					break;
 			}
 			int shown = m_Rows.Count();
-			Info("Pick something, then a button below. Double-click puts it in your hands (or on the ground).\\n\\nVehicles come with every part and full fluids. Infected and animals appear in front of you.\\n\\nReset deletes everything you spawned.\\n\\nShowing " + shown.ToString() + " (at most 500: type to narrow it down).");
+			Info("Pick something, then a button below. Double-click puts it in your hands (or on the ground).\\n\\nEverything in the game's files is here, also what's normally only on Livonia or Sakhal.\\n\\nVehicles come with every part and full fluids. Infected and animals appear in front of you.\\n\\nReset deletes everything you spawned.\\n\\nShowing " + shown.ToString() + " (at most 500: type to narrow it down).");
 			return;
 		}
 		if (m_Tab == 1)
@@ -1993,6 +2168,16 @@ ${info.live.length ? `\t\t\tAddRow("Turn all of ${mod}'s features back on", "res
 	void Run(int button)
 	{
 		string value = Selected();
+		if (m_Tab == 6)
+		{
+			${T}_BuildTab.Run(this, button, value, m_Search.GetText());
+			return;
+		}
+		if (m_Tab == 7)
+		{
+			${T}_EditTab.Run(this, button, value, m_Search.GetText());
+			return;
+		}
 		if (m_Tab == 0)
 		{
 			if (value == "")
@@ -2143,7 +2328,7 @@ ${info.live.length ? `\t\t\tAddRow("Turn all of ${mod}'s features back on", "res
 			${T}_Data.s_LogVersion++;
 			return true;
 		}
-		for (int i = 0; i < 6; i++)
+		for (int i = 0; i < 8; i++)
 		{
 			if (name == "tab" + i.ToString())
 			{
@@ -2166,7 +2351,9 @@ ${info.live.length ? `\t\t\tAddRow("Turn all of ${mod}'s features back on", "res
 	{
 		if (w == m_List && m_Tab != 4 && m_Tab != 5)
 		{
-			if (m_Tab == 0)
+			if (m_Tab == 6 || m_Tab == 7)
+				Run(0);
+			else if (m_Tab == 0)
 				Run(0);
 			else if (m_Tab == 2 && m_Cat == 0)
 				Do(Selected());
@@ -2182,6 +2369,15 @@ ${info.live.length ? `\t\t\tAddRow("Turn all of ${mod}'s features back on", "res
 		if (w == m_Cats)
 		{
 			m_Cat = row;
+			if (m_Tab == 6)
+			{
+				if (row == 8)
+					m_SearchLabel.SetText("Value");
+				else
+					m_SearchLabel.SetText("Search");
+				if (row == 0)
+					${T}_Data.Send("build", "list");
+			}
 			Fill();
 			return true;
 		}
@@ -2196,7 +2392,7 @@ ${info.live.length ? `\t\t\tAddRow("Turn all of ${mod}'s features back on", "res
 
 	override bool OnChange(Widget w, int x, int y, bool finished)
 	{
-		if (w == m_Search && (m_Tab == 0 || m_Tab == 5))
+		if (w == m_Search && (m_Tab == 0 || m_Tab == 5 || (m_Tab == 6 && m_Cat != 8)))
 		{
 			Fill();
 			return true;
@@ -2230,6 +2426,8 @@ ${info.live.length ? `\t\t\tAddRow("Turn all of ${mod}'s features back on", "res
 			ShowStats();
 		else if (m_Tab == 5 && m_SeenLog != ${T}_Data.s_LogVersion)
 			ShowLog(m_Search.GetText());
+		else if (m_Tab == 6 && m_Cat == 0 && m_SeenBuilt != ${T}_Data.s_BuiltVersion)
+			Fill();
 		else if (m_Tab == 2 && m_Cat == 0 && m_SeenFlags != ${T}_Data.s_FlagsVersion)
 		{
 			int row = m_List.GetSelectedRow();
@@ -2300,8 +2498,14 @@ DayZ Mod Maker adds it by itself when you use Quick test (Test page). To add it 
 Both sides need both mods, even if ${mod} is normally server-only.
 
 In game press ${KEY}:
-  Spawn          every item, weapon, vehicle, infected and animal in the game, your mod's items first.
-                 In your hands, in your inventory, on the ground, or where you look.
+  Spawn          every item, weapon, vehicle, infected, animal and building in the game (from every map),
+                 your mod's items first. In your hands, in your inventory, on the ground, or where you look.
+  Build          bunkers, buildings, walls, wrecks, rocks and trees. A see-through copy follows your aim:
+                 Left/Right arrow turn, Up/Down arrow raise or sink into the ground, [ ] tilt, ; ' lean,
+                 - = size, Home follow aim on/off, End straighten, Insert place, Delete stop.
+                 Move, copy or delete what you look at (also parts of the map), clear an area, undo.
+  Edit item      what you hold or look at: colours and textures per part (live), condition (live),
+                 and config values like weight, size and capacity for your mod.
   Player & world heal, god mode, hunger, blood, legs, time of day, weather, teleport,
                  repair / damage / delete what you look at, clear an area.
   Your mod       switch ${mod}'s features on and off while the server runs${info.run.length ? ', run timed features now' : ''}.
@@ -2311,25 +2515,37 @@ In game press ${KEY}:
   Damage log     every hit you deal or take: body part, weapon, ammo, damage, distance.
 The stats overlay (top left, top right) and the last hits stay on screen while the menu is closed.
 
+Saving: everything you build, move, remove or change for your mod is saved on the server in
+  profiles\${T}\changes.json. DayZ Mod Maker adds it to your project (Test in DayZ page, and by itself
+  before the next build). Until then the server builds it again at every start.
+
+The ground itself (its height, rivers, roads) is part of the map file: no mod can change it while DayZ runs.
+Hills and cliffs can be made from big rocks, tilted and sunk into the ground.
+
 Who can use it: ${info.ownerIds.length ? info.ownerIds.join(', ') : 'everyone on the server (no Steam64 ID was known when it was built)'}.
 Config changes (item stats, textures, recipes) still need a server restart.
 `;
   }
 
   // ---------------------------------------------------------------- build
-  // info: { name, live: [{key, label}], run: [{key, label, code}], ownerIds, places: [{name, x, z}], items, vehicles: [{type, parts}], weather }
+  // info: { name, live: [{key, label}], run: [{key, label, code}], ownerIds, places: [{name, x, z}], items, vehicles: [{type, parts}], weather,
+  //         objects: [{src, type, pos, ori, scale, exact}] (what the mod places), textures: [{label, path}] (the mod's .paa files) }
   function build(p, mod, info) {
     const T = testName(mod);
     const rpc = rpcBase(mod);
-    const inf = Object.assign({ live: [], run: [], ownerIds: [], places: [], items: [], vehicles: [], weather: null, name: mod }, info || {});
+    const inf = Object.assign({ live: [], run: [], ownerIds: [], places: [], items: [], vehicles: [], weather: null, name: mod, objects: [], textures: [] }, info || {});
+    const B = root.DZTestBuild;
+    if (!B) throw new Error('testbuild.js must load before testmenu.js');
     inf.ownerIds = [...new Set(inf.ownerIds.filter((id) => /^7656119\d{10}$/.test(id)))];
     const pboFiles = [
       { path: 'config.cpp', data: configCpp(T, mod, inf.name || mod) },
       { path: `scripts/4_World/${T}/Data.c`, data: dataC(T, mod, rpc, inf.live.length > 0) },
       { path: `scripts/4_World/${T}/Server.c`, data: serverC(T, mod, inf) },
+      { path: `scripts/4_World/${T}/Build.c`, data: B.buildC(T, mod, inf) },
       { path: `scripts/5_Mission/${T}/MissionServer.c`, data: missionServerC(T, mod, inf) },
       { path: `scripts/5_Mission/${T}/MissionGameplay.c`, data: gameplayC(T) },
       { path: `scripts/5_Mission/${T}/Menu.c`, data: menuC(T, mod, inf) },
+      { path: `scripts/5_Mission/${T}/Builder.c`, data: B.builderC(T, mod, inf, KEY) },
       { path: `gui/${T}_menu.layout`, data: menuLayout(T, `Test menu: ${inf.name || mod}    (${KEY} opens and closes)`) },
       { path: `gui/${T}_hud.layout`, data: hudLayout(T) },
     ];
@@ -2342,5 +2558,5 @@ Config changes (item stats, textures, recipes) still need a server restart.
     return { name: T, rpc, pboFiles, files, key: KEY, allowed: inf.ownerIds };
   }
 
-  root.DZTest = { build, rpcBase, testName, menuLayout, hudLayout, TABS, KEY };
+  root.DZTest = { build, rpcBase, testName, menuLayout, hudLayout, TABS, ORDER, KEY };
 })(typeof window !== 'undefined' ? window : globalThis);

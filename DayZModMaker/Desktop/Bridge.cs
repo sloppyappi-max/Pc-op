@@ -269,6 +269,34 @@ internal sealed class Bridge
             }
             case "test.prepare":
                 return Launcher.PrepareTestServer(RequireServer());
+            // what was built and edited with the in-game Test menu (profiles\<mod>_Test\changes.json)
+            case "test.changes":
+            {
+                var mod = ModArg(a);
+                var server = _settings.ServerDir;
+                if (!SteamLocator.IsServerDir(server)) return new { text = (string?)null, running = false, waiting = false, path = "" };
+                return new
+                {
+                    text = GameChanges.Read(server!, mod),
+                    running = ServerProcesses(server!).Count > 0,
+                    // the server hasn't read the answer to the last import yet
+                    waiting = File.Exists(GameChanges.ImportedPath(server!, mod)),
+                    path = GameChanges.ChangesPath(server!, mod),
+                };
+            }
+            // the changes are in the project now: tell the running server, or remove the file when it's stopped
+            case "test.imported":
+            {
+                var mod = ModArg(a);
+                var server = RequireServer();
+                if (ServerProcesses(server).Count > 0)
+                {
+                    if (!a.TryGetProperty("done", out var done) || done.ValueKind != JsonValueKind.Object)
+                        throw new ArgumentException("Missing what was imported.");
+                    return new[] { GameChanges.WriteImported(server, mod, done.GetRawText()) };
+                }
+                return GameChanges.Clear(server, mod);
+            }
             case "launch.server":
             {
                 var mod = ModArg(a);

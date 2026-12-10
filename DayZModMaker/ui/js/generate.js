@@ -32,6 +32,14 @@
 
   const lines = (a) => (Array.isArray(a) ? a : String(a || '').split('\n')).map(trim).filter(Boolean);
 
+  // Rocks, trees and bushes can be placed by their model file, like DayZ's own object spawner allows
+  // (only models in DZ\plants and DZ\rocks, including Livonia's _bliss and Sakhal's _sakhal folders).
+  const isModel = (t) => /[\\/]/.test(trim(t)) || /\.p3d$/i.test(trim(t));
+  const modelOk = (t) => /^(dz[\\/])?(plants|rocks)(_bliss|_sakhal)?[\\/][^"|]+\.p3d$/i.test(trim(t).replace(/^[\\/]+/, ''));
+  const modelPath = (t) => { const x = trim(t).replace(/\//g, '\\').replace(/^\\+/, ''); return /^dz\\/i.test(x) ? x : 'DZ\\' + x; };
+  const scaleOf = (o) => { const n = num(o && o.scale); return n && n > 0 ? Math.min(20, Math.max(0.05, n)) : 1; };
+  const objectOk = (o) => { const t = trim(o.type); return !!t && (isModel(t) ? modelOk(t) : validCls(t)); };
+
   // "Class: Child1, Child2" -> { cls, children[] }
   function parseLoadoutLine(line) {
     const [head, rest] = String(line).split(':');
@@ -62,7 +70,7 @@
       const c = xz(r.pos);
       const radius = num(r.radius);
       if (!c || !(radius > 0)) return null;
-      return { type: trim(r.type), x: c.x, y: n.length >= 3 ? n[1] : 0, z: c.z, radius };
+      return { type: trim(r.type), what: trim(r.type) ? '' : (r.what === 'nature' ? 'nature' : ''), x: c.x, y: n.length >= 3 ? n[1] : 0, z: c.z, radius };
     }).filter(Boolean);
   }
   // Workshop and other mods on a modded server, plus this mod, in load order
@@ -647,7 +655,7 @@ ${tellAll('Server', 'text', 12).replace(/^/gm, '\t')}
     if (!objs.length) return '';
     return '// Placed objects from DayZ Mod Maker. DayZ Editor can import these lines (File > Import).\n' +
       '// Objects placed on the map have height 0: the mod puts them on the ground, other tools may not.\n' +
-      objs.map((o) => `SpawnObject(${es(trim(o.type))}, "${vec(o.pos)}", "${vec(o.ori)}", 1.0);`).join('\n') + '\n';
+      objs.map((o) => { const k = scaleOf(o); return `SpawnObject(${es(trim(o.type))}, "${vec(o.pos)}", "${vec(o.ori)}", ${Number.isInteger(k) ? k.toFixed(1) : k});`; }).join('\n') + '\n';
   }
 
   function hasEffects(e) { return !!e && (num(e.health) || num(e.blood) || num(e.shock) || e.cure || e.bleeding); }
@@ -779,11 +787,11 @@ class ${mod}_MapEdits
 	{
 `;
       rem.forEach((r) => {
-        code += r.type
-          ? `		Remove(${es(r.type)}, "${r.x} ${r.y} ${r.z}", ${r.radius});
-`
-          : `		Clear("${r.x} ${r.y} ${r.z}", ${r.radius});
-`;
+        const at = `"${r.x} ${r.y} ${r.z}", ${r.radius}`;
+        if (r.type && isModel(r.type)) code += `		RemoveModel(${es(modelPath(r.type))}, ${at});\n`;
+        else if (r.type) code += `		Remove(${es(r.type)}, ${at});\n`;
+        else if (r.what === 'nature') code += `		ClearNature(${at});\n`;
+        else code += `		Clear(${at});\n`;
       });
       code += `	}
 
@@ -805,6 +813,44 @@ class ${mod}_MapEdits
 		foreach (Object obj : found)
 		{
 			if (obj && obj.GetType() == type)
+				GetGame().ObjectDelete(obj);
+		}
+	}
+
+	// removes map objects with this model file (rocks, trees, anything without a class name) near a point
+	static void RemoveModel(string model, vector pos, float radius)
+	{
+		string want = Shape(model);
+		array<Object> found = Near(pos, radius);
+		foreach (Object obj : found)
+		{
+			if (!obj || obj.IsInherited(Man) || obj.IsInherited(ItemBase) || obj.IsInherited(Transport))
+				continue;
+			string shape = Shape(obj.GetShapeName());
+			if (shape != "" && shape == want)
+				GetGame().ObjectDelete(obj);
+		}
+	}
+
+	// the model's file name in lower case ("t_acer2s.p3d"): the same model matches however its folder is written
+	static string Shape(string path)
+	{
+		string s = path;
+		s.ToLower();
+		s.Replace("/", "\\\\");
+		int cut = s.LastIndexOf("\\\\");
+		if (cut >= 0)
+			s = s.Substring(cut + 1, s.Length() - cut - 1);
+		return s;
+	}
+
+	// removes only trees, bushes and rocks in a circle
+	static void ClearNature(vector pos, float radius)
+	{
+		array<Object> found = Near(pos, radius);
+		foreach (Object obj : found)
+		{
+			if (obj && (obj.IsTree() || obj.IsBush() || obj.IsRock()))
 				GetGame().ObjectDelete(obj);
 		}
 	}
@@ -1126,21 +1172,33 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
       methods.push(body);
     }
     if (rem.length) onInit.push(`		${mod}_MapEdits.Apply();`);
-    const objs = (p.objects || []).filter((o) => trim(o.type));
+    const objs = (p.objects || []).filter(objectOk);
     if (objs.length) {
       onInit.push(`		${mod}_SpawnObjects();`);
-      let body = `	// World objects (buildings, props, walls). Spawned fresh at every server start.\n\tvoid ${mod}_SpawnObjects()\n\t{\n`;
-      for (const o of objs) body += `\t\t${mod}_SpawnObject(${es(trim(o.type))}, "${vec(o.pos)}", "${vec(o.ori)}");\n`;
+      let body = `	// World objects (buildings, props, walls, rocks, trees). Spawned fresh at every server start.\n\tvoid ${mod}_SpawnObjects()\n\t{\n`;
+      for (const o of objs) {
+        const t = isModel(o.type) ? modelPath(o.type) : trim(o.type);
+        body += `\t\t${mod}_SpawnObject(${es(t)}, "${vec(o.pos)}", "${vec(o.ori)}", ${scaleOf(o)}, ${o.exact ? 'true' : 'false'});\n`;
+      }
       body += '\t}\n\n';
       body +=
-`	void ${mod}_SpawnObject(string type, vector position, vector orientation)
+`	// exact: keep the height as it is (objects sunk into the ground or raised); otherwise a height below the ground puts it on the ground
+	void ${mod}_SpawnObject(string type, vector position, vector orientation, float scale, bool exact)
 	{
-		// a height below the ground (like 0) puts the object on the ground
 		vector pos = position;
 		float ground = GetGame().SurfaceY(pos[0], pos[2]);
-		if (pos[1] < ground)
+		if (!exact && pos[1] < ground)
 			pos[1] = ground;
-		Object obj = GetGame().CreateObjectEx(type, pos, ECE_SETUP | ECE_UPDATEPATHGRAPH | ECE_CREATEPHYSICS);
+		Object obj;
+		if (type.Contains("\\\\") || type.Contains("/"))
+		{
+			// a rock, tree or bush by its model file, the same way DayZ's object spawner does it
+			obj = GetGame().CreateStaticObjectUsingP3D(type, pos, orientation, scale, false, true);
+			if (!obj)
+				Print("[${mod}] Could not place model: " + type);
+			return;
+		}
+		obj = GetGame().CreateObjectEx(type, pos, ECE_SETUP | ECE_UPDATEPATHGRAPH | ECE_CREATEPHYSICS | ECE_KEEPHEIGHT);
 		if (!obj)
 		{
 			Print("[${mod}] Could not spawn object: " + type);
@@ -1149,6 +1207,8 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
 		obj.SetPosition(pos);
 		obj.SetOrientation(orientation);
 		obj.SetOrientation(obj.GetOrientation());
+		if (scale != 1)
+			obj.SetScale(scale);
 		obj.SetFlags(EntityFlags.STATIC, false);
 		obj.Update();
 		obj.SetAffectPathgraph(true, false);
@@ -1239,7 +1299,13 @@ class ${mod}_Live
       L.push('class Nutrition', '{', `\tfullnessIndex = ${num(n.fullness) ?? 1};`, `\tenergy = ${num(n.energy) ?? 0};`,
         `\twater = ${num(n.water) ?? 0};`, '\tnutritionalIndex = 1;', `\ttoxicity = ${num(n.toxicity) ?? 0};`, '};');
     }
-    if (trim(it.extra)) L.push(...String(it.extra).replace(/\r/g, '').split('\n'));
+    if (trim(it.extra)) {
+      const extra = String(it.extra).replace(/\r/g, '').split('\n');
+      // a value set in "extra config" (e.g. from the in-game Edit item tab) replaces the one made from the fields above
+      const keyOf = (l) => { const m = /^\s*([A-Za-z_]\w*(?:\[\])?)\s*=/.exec(l); return m ? m[1].toLowerCase() : null; };
+      const own = new Set(extra.map(keyOf).filter(Boolean));
+      return [...L.filter((l) => !own.has(keyOf(l))), ...extra];
+    }
     return L;
   }
 
@@ -1491,10 +1557,16 @@ class ${mod}_Live
       if (hasEffects(it.effects) && !(it.kind === 'food' || it.kind === 'drink')) warnings.push(`${trim(it.cls)}: eat/drink effects only work on food and drinks.`);
     });
     if (p.loadout && p.loadout.enabled && !lines(p.loadout.items).length && !trim(p.loadout.hands) && !lines(p.loadout.points).length && !p.loadout.fullStats && !p.loadout.clear) warnings.push('Spawn loadout is on but has nothing in it.');
-    (p.objects || []).forEach((o, i) => { if (!trim(o.type)) warnings.push(`World object ${i + 1}: no class name, it will be skipped.`); });
+    (p.objects || []).forEach((o, i) => {
+      const t = trim(o.type);
+      if (!t) warnings.push(`World object ${i + 1}: no class name, it will be skipped.`);
+      else if (isModel(t) && !modelOk(t)) warnings.push(`World object ${i + 1} (${t}): only rock, tree and bush models (DZ\\rocks… or DZ\\plants… .p3d files) can be placed by model. It will be skipped.`);
+      else if (!isModel(t) && !validCls(t)) warnings.push(`World object ${i + 1} (${t}): a class name can only use letters, numbers and _. It will be skipped.`);
+    });
     (p.removals || []).forEach((r, i) => {
       const label = `Map removal ${i + 1}${trim(r.type) ? ' (' + trim(r.type) + ')' : ''}`;
-      if (trim(r.type) && !validCls(trim(r.type))) errors.push(`${label}: the class name can only use letters, numbers and _.`);
+      if (trim(r.type) && !isModel(trim(r.type)) && !validCls(trim(r.type))) errors.push(`${label}: the class name can only use letters, numbers and _.`);
+      if (trim(r.type) && isModel(trim(r.type)) && !/\.p3d$/i.test(trim(r.type))) errors.push(`${label}: a model to remove is a .p3d file path.`);
       if (!xz(r.pos)) warnings.push(`${label}: position should be "x z" or "x y z" numbers. It will be skipped.`);
       if (!(num(r.radius) > 0)) warnings.push(`${label}: needs a radius in metres. It will be skipped.`);
       else if (!trim(r.type) && num(r.radius) > 300) warnings.push(`${label}: clearing ${num(r.radius)} m removes a lot of the map. Check that's what you want.`);
@@ -1781,15 +1853,23 @@ ${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<fi
       items: (p.items || []).map((i) => trim(i.cls)).filter(validCls),
       vehicles: [...cars].map(([type, parts]) => ({ type, parts })),
       weather: scripts.weather || null,
+      // src: the row in p.objects, so moves in game can be saved back to the same row
+      objects: (p.objects || []).map((o, src) => ({ o, src })).filter(({ o }) => objectOk(o))
+        .map(({ o, src }) => ({ src, type: isModel(o.type) ? modelPath(o.type) : trim(o.type), pos: vec(o.pos), ori: vec(o.ori), scale: scaleOf(o), exact: !!o.exact })),
+      textures: (p.assets || []).filter((a) => /\.paa$/i.test(a.path)).map((a) => ({ label: a.path.split('/').pop(), path: texPath(mod, a.path) })),
     });
   }
 
   function parseEditorExport(text) {
     // Accepts DayZ Editor "init.c" exports: SpawnObject("Type", "x y z", "y p r"[, scale]);
     const out = [];
-    const re = /SpawnObject\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"/g;
+    const re = /SpawnObject\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"(?:\s*,\s*([\d.]+))?/g;
     let m;
-    while ((m = re.exec(text))) out.push({ type: m[1], pos: vec(m[2]), ori: vec(m[3]) });
+    while ((m = re.exec(text))) {
+      const o = { type: m[1], pos: vec(m[2]), ori: vec(m[3]) };
+      if (m[4] && Number(m[4]) > 0 && Number(m[4]) !== 1) o.scale = Number(m[4]);
+      out.push(o);
+    }
     if (!out.length) {
       // Also accept JSON exports (.dze / .json) with "EditorObjects" or "Objects": [{ name|Type, pos|Position, ypr|Orientation }]
       try {
@@ -1828,7 +1908,7 @@ ${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<fi
 
   root.DZGen = {
     generate, modId, texPath, testIds, testPlaces, parseEditorExport, parseRemovals, requiredAddons, parseTypes, typeEntry, chanceLine,
-    SERVER_SETTINGS, cfgValue, xz, serverMods, startBat,
+    SERVER_SETTINGS, cfgValue, xz, serverMods, startBat, isModel, modelOk, modelPath, scaleOf,
     VEHICLES, ADMIN_COMMANDS, GLOBALS, parseEvents, eventEntry, vehicleParts, dropPoints, adminIds, activeVehicles, objectsInitC,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

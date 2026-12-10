@@ -207,7 +207,7 @@ td.rb { white-space: nowrap; }
   border-radius: 6px; background: linear-gradient(180deg, #3d4a52 0%, #5d6b55 55%, #3f4a33 100%); font-family: 'Segoe UI', system-ui, sans-serif; color: #e8ecef; }
 .tm-screen .lw { position: absolute; box-sizing: border-box; }
 .tm-screen .text, .tm-screen .multilinetext, .tm-screen .editbox { display: flex; align-items: center; overflow: hidden; line-height: 1.25; }
-.tm-screen .multilinetext { align-items: flex-start; white-space: pre-wrap; }
+.tm-screen .multilinetext { align-items: flex-start; white-space: pre-wrap; padding-top: .2em; }
 .tm-screen .text span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tm-screen .editbox { background: rgba(0, 0, 0, .45); border: 1px solid rgba(255, 255, 255, .25); padding: 0 .5em; font-size: calc(16 * 100cqw / 1920); }
 .tm-screen .textlistbox { background: rgba(0, 0, 0, .35); overflow: hidden; font-size: calc(16 * 100cqw / 1920); padding: .2em 0; }
