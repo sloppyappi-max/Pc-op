@@ -273,7 +273,7 @@ class ${mod}_Vehicles
   }
 
   // 5_Mission: MissionServer pieces for vehicles, airdrops and admin commands
-  function serverExtras(p, mod, tellAll, onInit, fields, methods) {
+  function serverExtras(p, mod, tellAll, onInit, fields, methods, live, run) {
     const cars = activeVehicles(p);
     if (cars.length) {
       // a minute after start-up, once the saved vehicles have loaded, so the "spot is empty" check sees them
@@ -284,6 +284,7 @@ class ${mod}_Vehicles
         body += `\t\t${mod}_Vehicles.Spawn(${es(v.type)}, "${v.x} 0 ${v.z}", ${v.yaw}, parts${i}, true);\n`;
       });
       methods.push(body + '\t}');
+      run.push({ key: 'vehicles', label: 'Spawn your vehicles now (empty spots only)', code: `${mod}_SpawnVehicles();` });
     }
 
     const a = p.features && p.features.airdrop;
@@ -293,7 +294,10 @@ class ${mod}_Vehicles
       const mins = Math.max(5, num(a.minutes) || 60);
       const count = Math.max(1, Math.min(50, Math.round(num(a.count) || 8)));
       const life = Math.max(5, num(a.lifetime) || 45);
-      onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_Airdrop, ${Math.round(mins * 60000)}, true);`);
+      onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_AirdropTimer, ${Math.round(mins * 60000)}, true);`);
+      live.push({ key: 'airdrop', label: 'Airdrops' });
+      run.push({ key: 'airdrop', label: 'Drop a supply crate now', code: `${mod}_Airdrop();` });
+      methods.push(`	void ${mod}_AirdropTimer()\n\t{\n\t\tif (${mod}_Live.On("airdrop"))\n\t\t\t${mod}_Airdrop();\n\t}`);
       let body = `	// Airdrops: every ${mins} minutes a crate with ${count} random items lands at one of your drop points.\n\tvoid ${mod}_Airdrop()\n\t{\n`;
       body += '\t\tarray<vector> points = new array<vector>;\n\t\tarray<string> names = new array<string>;\n';
       drops.forEach((d) => {
@@ -335,13 +339,14 @@ ${tellAll('Airdrop', 'text', 12)}
     if (ad && ad.enabled && adminIds(p).length) {
       const on = (id) => adminOn(p, id);
       const ids = adminIds(p);
+      live.push({ key: 'admin', label: 'Admin chat commands' });
       fields.push(`	protected ref array<string> m_${mod}_God = new array<string>;`);
       methods.push(
 `	// Admin chat commands. Admins (by Steam64 ID) type them in chat, for example /heal or /tp 6500 2500.
 	override void OnEvent(EventType eventTypeId, Param params)
 	{
 		super.OnEvent(eventTypeId, params);
-		if (eventTypeId != ChatMessageEventTypeID)
+		if (eventTypeId != ChatMessageEventTypeID || !${mod}_Live.On("admin"))
 			return;
 		ChatMessageEventParams chat = ChatMessageEventParams.Cast(params);
 		if (!chat)
@@ -651,6 +656,9 @@ ${tellAll('Server', 'text', 12).replace(/^/gm, '\t')}
   function buildScripts(p, mod) {
     const f = p.features;
     const out = { game: [], world: [], mission: [] };
+    // live: features the Test menu can switch on and off while the server runs; run: timed features it can run now
+    const live = [];
+    const run = [];
 
     // ----- 4_World: stamina
     if (f.noStamina) {
@@ -660,20 +668,25 @@ modded class StaminaHandler
 {
 	override void DepleteStamina(EStaminaModifiers modifier, float dT = -1)
 	{
+		// switched off in the Test menu: normal stamina
+		if (!${mod}_Live.On("stamina"))
+			super.DepleteStamina(modifier, dT);
 	}
 }
 ` });
+      live.push({ key: 'stamina', label: 'Unlimited stamina' });
     }
 
     // ----- 4_World: PlayerBase (vitals + kill feed)
     const pb = [];
     if (f.noVitals) {
+      live.push({ key: 'vitals', label: 'No hunger or thirst' });
       pb.push(
 `	// No hunger or thirst: keep food and water topped up.
 	override void OnScheduledTick(float deltaTime)
 	{
 		super.OnScheduledTick(deltaTime);
-		if (!GetGame().IsServer())
+		if (!GetGame().IsServer() || !${mod}_Live.On("vitals"))
 			return;
 		if (GetStatEnergy())
 			GetStatEnergy().Set(GetStatEnergy().GetMax());
@@ -682,12 +695,13 @@ modded class StaminaHandler
 	}`);
     }
     if (f.killfeed) {
+      live.push({ key: 'killfeed', label: 'Kill feed' });
       pb.push(
 `	// Kill feed: tells every player who died, who killed them and from how far.
 	override void EEKilled(Object killer)
 	{
 		super.EEKilled(killer);
-		if (!GetGame().IsServer())
+		if (!GetGame().IsServer() || !${mod}_Live.On("killfeed"))
 			return;
 
 		string victimName = "A survivor";
@@ -736,7 +750,8 @@ modded class StaminaHandler
     if (eff.length) {
       let code = '// Effects when players eat or drink these items. Scaled by how much of the item each bite uses.\n';
       code += 'modded class Edible_Base\n{\n\toverride void OnConsume(float amount, PlayerBase consumer)\n\t{\n\t\tsuper.OnConsume(amount, consumer);\n';
-      code += '\t\tif (!GetGame().IsServer() || !consumer)\n\t\t\treturn;\n\t\tstring type = GetType();\n';
+      code += `\t\tif (!GetGame().IsServer() || !consumer || !${mod}_Live.On("effects"))\n\t\t\treturn;\n\t\tstring type = GetType();\n`;
+      live.push({ key: 'effects', label: 'Food and drink effects' });
       code += '\t\tfloat share = 1;\n\t\tif (GetQuantityMax() > 0)\n\t\t\tshare = amount / GetQuantityMax();\n';
       eff.forEach((it, i) => {
         const e = it.effects;
@@ -883,26 +898,32 @@ modded class MissionGameplay
 				NotificationSystem.SendNotificationToPlayerExtended(m, ${secs || 8}, ${es(title)}, ${expr});
 		}`;
     if (f.welcome && f.welcome.enabled) {
+      live.push({ key: 'welcome', label: 'Welcome message (on joining)' });
       const parts = String(f.welcome.text || '').split('{name}').map(es);
       onConnect.push(
-`		if (identity)
+`		if (identity && ${mod}_Live.On("welcome"))
 		{
 			string welcomeText = ${parts.join(' + identity.GetName() + ')};
 			NotificationSystem.SendNotificationToPlayerIdentityExtended(identity, ${Math.max(3, num(f.welcome.seconds) ?? 12)}, ${es(f.welcome.title || 'Welcome')}, welcomeText);
 		}`);
     }
     if (f.joinLeave) {
-      onConnect.push(`		if (identity)\n		{\n			string joinText = identity.GetName() + " joined the server";\n	${tellAll('Players', 'joinText', 5).replace(/\n/g, '\n\t')}\n		}`);
-      onDisconnect.push(`		if (player && player.GetIdentity())\n		{\n			string leaveText = player.GetIdentity().GetName() + " left the server";\n	${tellAll('Players', 'leaveText', 5).replace(/\n/g, '\n\t')}\n		}`);
+      live.push({ key: 'joinleave', label: 'Join and leave messages' });
+      onConnect.push(`		if (identity && ${mod}_Live.On("joinleave"))\n		{\n			string joinText = identity.GetName() + " joined the server";\n	${tellAll('Players', 'joinText', 5).replace(/\n/g, '\n\t')}\n		}`);
+      onDisconnect.push(`		if (player && player.GetIdentity() && ${mod}_Live.On("joinleave"))\n		{\n			string leaveText = player.GetIdentity().GetName() + " left the server";\n	${tellAll('Players', 'leaveText', 5).replace(/\n/g, '\n\t')}\n		}`);
     }
     if (f.time && f.time.mode === 'fixed') {
       const hour = Math.max(0, Math.min(23, Math.round(num(f.time.hour) ?? 12)));
       onInit.push(`		${mod}_SetTime();`);
+      live.push({ key: 'time', label: 'Fixed time of day' });
+      run.push({ key: 'time', label: 'Set the fixed time now', code: `${mod}_SetTime();` });
       onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_SetTime, 600000, true);`);
       methods.push(
 `	// Time of day stays around ${String(hour).padStart(2, '0')}:00 (reset every 10 minutes).
 	void ${mod}_SetTime()
 	{
+		if (!${mod}_Live.On("time"))
+			return;
 		int year;
 		int month;
 		int day;
@@ -916,6 +937,8 @@ modded class MissionGameplay
     const warns = String(rs.warnings || '').split(/[\s,]+/).map(Number).filter((x) => Number.isFinite(x) && x > 0);
     if (rs.enabled && num(rs.hours) > 0 && warns.length) {
       const total = Math.round(num(rs.hours) * 60);
+      live.push({ key: 'restart', label: 'Restart warnings' });
+      run.push({ key: 'restart', label: 'Show a 5-minute restart warning now', code: `${mod}_RestartWarning(5);` });
       warns.filter((w) => w < total).forEach((w) => {
         onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_RestartWarning, ${(total - w) * 60000}, false, ${Math.round(w)});`);
       });
@@ -923,6 +946,8 @@ modded class MissionGameplay
 `	// Restart warnings, counted from server start. Your host or restart tool does the actual restart every ${num(rs.hours)} h.
 	void ${mod}_RestartWarning(int minutes)
 	{
+		if (!${mod}_Live.On("restart"))
+			return;
 		string text = "Server restarts in " + minutes.ToString() + " minute";
 		if (minutes != 1)
 			text = text + "s";
@@ -931,6 +956,7 @@ ${tellAll('Restart', 'text', 12)}
     }
     if (zones.length) {
       const z = f.zones;
+      live.push({ key: 'zones', label: 'Safe zones' });
       onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_CheckZones, 2000, true);`);
       if (z.clearAI) onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_ClearZones, 10000, true);`);
       let body = `	// Safe zones: ${zones.map((x) => x.name).join(', ')}\n`;
@@ -943,6 +969,7 @@ ${tellAll('Restart', 'text', 12)}
       body +=
 `	void ${mod}_CheckZones()
 	{
+		bool zonesOn = ${mod}_Live.On("zones");
 		array<vector> centers;
 		array<float> radii;
 		array<string> names;
@@ -967,6 +994,8 @@ ${tellAll('Restart', 'text', 12)}
 					break;
 				}
 			}
+			if (!zonesOn)
+				inside = -1;
 			if (inside == pb.m_${mod}_Zone)
 				continue;
 ${z.god ? `			pb.SetAllowDamage(inside < 0);
@@ -983,6 +1012,8 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
 	// Removes infected and animals inside safe zones.
 	void ${mod}_ClearZones()
 	{
+		if (!${mod}_Live.On("zones"))
+			return;
 		array<vector> centers;
 		array<float> radii;
 		array<string> names;
@@ -1007,7 +1038,10 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
     if (f.broadcast && f.broadcast.enabled && msgs.length) {
       const ms = Math.round(Math.max(1, num(f.broadcast.minutes) ?? 20) * 60000);
       fields.push(`	protected int m_${mod}_MsgIndex;`);
-      onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_Broadcast, ${ms}, true);`);
+      onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_BroadcastTimer, ${ms}, true);`);
+      live.push({ key: 'broadcast', label: 'Server messages' });
+      run.push({ key: 'broadcast', label: 'Show the next server message now', code: `${mod}_Broadcast();` });
+      methods.push(`	void ${mod}_BroadcastTimer()\n\t{\n\t\tif (${mod}_Live.On("broadcast"))\n\t\t\t${mod}_Broadcast();\n\t}`);
       methods.push(
 `	// Rotating server messages, shown to everyone every ${num(f.broadcast.minutes) ?? 20} min.
 	void ${mod}_Broadcast()
@@ -1025,8 +1059,10 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
 	}`);
     }
     const W = { clear: [0, 0, 0], overcast: [0.6, 0, 0], rain: [0.9, 0.8, 0.1], fog: [0.4, 0, 0.6] }[f.weather];
+    out.weather = W || null;
     if (W) {
       onInit.push(`		${mod}_LockWeather();`);
+      run.push({ key: 'weather', label: 'Lock the weather again', code: `${mod}_LockWeather();` });
       methods.push(
 `	// Weather locked to "${f.weather}".
 	void ${mod}_LockWeather()
@@ -1052,9 +1088,10 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
 	{
 		super.EquipCharacter(char_data);
 		PlayerBase player = m_player;
-		if (!player)
+		if (!player || !${mod}_Live.On("loadout"))
 			return;
 `;
+      live.push({ key: 'loadout', label: 'Starting loadout (next spawn)' });
       if (lo.clear) {
         body +=
 `
@@ -1120,7 +1157,7 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
 	}`;
       methods.push(body);
     }
-    serverExtras(p, mod, tellAll, onInit, fields, methods);
+    serverExtras(p, mod, tellAll, onInit, fields, methods, live, run);
     if (fields.length || onInit.length || onConnect.length || onDisconnect.length || methods.length) {
       const parts = [];
       if (fields.length) parts.push(fields.join('\n'));
@@ -1136,7 +1173,44 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
     if (trim(sc.game)) out.game.push({ name: 'Custom.c', code: String(sc.game).replace(/\{MOD\}/g, mod) });
     if (trim(sc.world)) out.world.push({ name: 'Custom.c', code: String(sc.world).replace(/\{MOD\}/g, mod) });
     if (trim(sc.mission)) out.mission.push({ name: 'Custom.c', code: String(sc.mission).replace(/\{MOD\}/g, mod) });
+    if (live.length) out.game.unshift({ name: 'Live.c', code: liveClass(mod) });
+    out.live = live;
+    out.run = run;
     return out;
+  }
+
+  // On/off switches for the features above. All on, always, unless the Test menu switches one off.
+  function liveClass(mod) {
+    return `// Live switches for ${mod}'s features. Everything is on. The DayZ Mod Maker Test menu (a separate test-only mod)
+// can switch features off and on while the server runs; without it nothing here ever changes.
+class ${mod}_Live
+{
+	protected static ref array<string> s_Off;
+
+	static bool On(string feature)
+	{
+		if (!s_Off)
+			return true;
+		return s_Off.Find(feature) < 0;
+	}
+
+	static void Set(string feature, bool on)
+	{
+		if (!s_Off)
+			s_Off = new array<string>;
+		int i = s_Off.Find(feature);
+		if (on && i >= 0)
+			s_Off.Remove(i);
+		else if (!on && i < 0)
+			s_Off.Insert(feature);
+	}
+
+	static void AllOn()
+	{
+		s_Off = new array<string>;
+	}
+}
+`;
   }
 
   // ---------------------------------------------------------------- config.cpp
@@ -1478,7 +1552,7 @@ ${z.god ? `			pb.SetAllowDamage(inside < 0);
   // ---------------------------------------------------------------- docs
   function needsClient(p, scripts) {
     return (p.items || []).length > 0 || (p.overrides || []).some((o) => trim(o.props)) || (p.recipes || []).length > 0 ||
-      p.features.noStamina || scripts.game.length > 0 || (p.scripts && trim(p.scripts.world)) || (p.assets || []).length > 0 ||
+      p.features.noStamina || scripts.game.some((s) => s.name !== 'Live.c') || (p.scripts && trim(p.scripts.world)) || (p.assets || []).length > 0 ||
       activeRemovals(p).length > 0;
   }
 
@@ -1629,7 +1703,8 @@ pause
   // ---------------------------------------------------------------- main
   // Returns { mod, pboFiles: [{path, data}], files: [{path, data}] (zip layout), errors, warnings, client }
   // known: optional Set of lower-case class names the game has (from a loaded types.xml), for spelling checks
-  function generate(p, assetData, known) {
+  // env: optional { ownerIds: [Steam64 IDs] } from the desktop app, for who may use the Test menu
+  function generate(p, assetData, known, env) {
     const mod = modId(p);
     const scripts = buildScripts(p, mod);
     const pboFiles = [{ path: 'config.cpp', data: buildConfig(p, mod, scripts) }];
@@ -1670,7 +1745,43 @@ ${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<fi
     files.push({ path: 'README.txt', data: readme(p, mod, client, !!(types || spawnable)) });
     files.push({ path: 'build_pbo.bat', data: buildBat(mod).replace(/\n/g, '\r\n') });
     files.push({ path: 'sign_mod.bat', data: signBat(mod).replace(/\n/g, '\r\n') });
-    return { mod, pboFiles, files, errors, warnings, client, launch: launchLine(p, mod, client), mods: serverMods(p, mod, client) };
+    const test = testMenu(p, mod, scripts, env);
+    if (test) {
+      files.push(...test.files);
+      if (env && !test.allowed.length) warnings.push('Test menu: your Steam64 ID wasn\'t found, so everyone who joins your test server can use it. Add yours on the Test page.');
+    }
+    return { mod, pboFiles, files, errors, warnings, client, test, launch: launchLine(p, mod, client), mods: serverMods(p, mod, client) };
+  }
+
+  // ---------------------------------------------------------------- the in-game Test menu (testmenu.js)
+  function testPlaces(p) {
+    const out = [];
+    activeZones(p).forEach((z) => out.push({ name: `${z.name} (safe zone)`, x: z.x, z: z.z }));
+    const a = p.features && p.features.airdrop;
+    if (a) dropPoints(a.points).forEach((d, i) => out.push({ name: `drop point ${d.name || i + 1}`, x: d.x, z: d.z }));
+    activeVehicles(p).forEach((v, i) => out.push({ name: `vehicle ${i + 1} (${v.type})`, x: v.x, z: v.z }));
+    spawnPoints(p.loadout && p.loadout.points).forEach((pt, i) => out.push({ name: `spawn point ${i + 1}`, x: pt.x, z: pt.z }));
+    return out.filter((x) => Number.isFinite(Number(x.x)) && Number.isFinite(Number(x.z))).slice(0, 40);
+  }
+  function testIds(p, env) {
+    const own = (env && env.ownerIds) || [];
+    const extra = lines(p.testMenu && p.testMenu.ids).map((l) => (/(?:^|\D)(7656119\d{10})(?:\D|$)/.exec(l) || [])[1]).filter(Boolean);
+    return [...new Set([...own, ...extra, ...adminIds(p)])];
+  }
+  function testMenu(p, mod, scripts, env) {
+    if ((p.testMenu && p.testMenu.enabled === false) || !root.DZTest) return null;
+    const cars = new Map(VEHICLES.map((v) => [v.type, vehicleParts(v.parts)]));
+    activeVehicles(p).forEach((v) => { if (v.parts.length && !cars.has(v.type)) cars.set(v.type, v.parts); });
+    return root.DZTest.build(p, mod, {
+      name: p.meta.name || mod,
+      live: scripts.live || [],
+      run: scripts.run || [],
+      ownerIds: testIds(p, env),
+      places: testPlaces(p),
+      items: (p.items || []).map((i) => trim(i.cls)).filter(validCls),
+      vehicles: [...cars].map(([type, parts]) => ({ type, parts })),
+      weather: scripts.weather || null,
+    });
   }
 
   function parseEditorExport(text) {
@@ -1716,7 +1827,7 @@ ${types ? '\t<file name="types.xml" type="types" />\n' : ''}${spawnable ? '\t<fi
   }
 
   root.DZGen = {
-    generate, modId, texPath, parseEditorExport, parseRemovals, requiredAddons, parseTypes, typeEntry, chanceLine,
+    generate, modId, texPath, testIds, testPlaces, parseEditorExport, parseRemovals, requiredAddons, parseTypes, typeEntry, chanceLine,
     SERVER_SETTINGS, cfgValue, xz, serverMods, startBat,
     VEHICLES, ADMIN_COMMANDS, GLOBALS, parseEvents, eventEntry, vehicleParts, dropPoints, adminIds, activeVehicles, objectsInitC,
   };

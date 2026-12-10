@@ -38,7 +38,7 @@ DayZ Mod Maker finds them and DayZ itself through Steam automatically.
 | **Custom code** | Your own Enforce Script for `3_Game`, `4_World` and `5_Mission`, with example snippets. This is how you make anything the other pages don't cover. |
 | **Files & textures** | Add `.paa`, `.rvmat`, `.p3d`, `.ogg` or any file. **Convert PNG/TGA/JPG to .paa** with one click (needs DayZ Tools). |
 | **Build & export** | Checks for mistakes (including misspelled class names once a `types.xml` is loaded), builds the mod into a folder, signs it for public servers, exports a `.zip`, or opens the DayZ Tools **Publisher** for the Steam Workshop. |
-| **Test in DayZ** | **Quick test** does everything in one click: build, install on your local DayZ Server (with loot settings) and in your game, set the server up for local testing, restart the server, then start DayZ and join. Or do each step yourself. **Stop server**, live-refreshing logs with script errors picked out, and **Undo server changes** (puts the backups back). |
+| **Test in DayZ** | **Quick test** does everything in one click: build, install on your local DayZ Server (with loot settings) and in your game, set the server up for local testing, restart the server, then start DayZ and join. Or do each step yourself. **Stop server**, live-refreshing logs with script errors picked out, and **Undo server changes** (puts the backups back). Your test server also gets the **in-game Test menu** (below). |
 
 Templates (**New from template…**) give a working starting point: clothing pack, PvP server essentials,
 survival food & crafting, loot & stack rebalance, safe zone hub server, hardcore survival server,
@@ -46,6 +46,38 @@ medical & food effects pack, map edits, a modded server starter, vehicles + aird
 
 The menu is grouped: **Mod** (what goes in the mod), **Server** (how the server plays), **Map** and **Finish**
 (build and test).
+
+## The in-game Test menu
+
+When you start your test server from DayZ Mod Maker (**Quick test**, or **Start server** and **Play** on
+**Test in DayZ** or **Modded server**), a second small mod, `@YourMod_Test`, is loaded with yours. In game,
+press **F8** to open a menu with the same idea as this program, so you can try your mod while you play:
+
+| Tab | What you can do |
+| --- | --- |
+| **Spawn** | Your mod's items, every weapon, magazine, piece of clothing, food, tool, vehicle, infected, animal and building in the game, with search. Put it in your hands, in your inventory, on the ground or where you're looking. Vehicles come with every part and full fluids. |
+| **Player & world** | Heal, god mode, stop bleeding, cure sickness, food and water, lose health or blood, fix legs, empty your inventory, kill yourself to test respawns. Set the time and weather (or freeze it). Teleport to where you look, to coordinates, to your safe zones, drop points, vehicle spots and spawn points, and back. Repair, damage, ruin, fill, empty, start or delete what you look at. Clear infected, animals, bodies, items or vehicles around you. |
+| **Your mod** | Switch each of your mod's features off and on **live** (safe zones, airdrops, kill feed, admin commands, stamina, loadout, messages, locked time and weather and so on), and run things now instead of waiting for their timer: an airdrop, the restart warning, a server message, re-spawning the vehicles. |
+| **Reset** | Put everything back **without restarting**: delete everything you spawned, time and weather back to normal, heal you and turn god mode off, turn all your features back on. Or all of it at once. |
+| **Stats** | Exact numbers from the server for you and for what you're looking at, updated twice a second. |
+| **Damage log** | Every hit you take or give: who, which body part, with what weapon and ammo, how much health, blood and shock it took, the distance, and what's left. |
+
+**The stats overlay** stays on screen while you play (switch it with the button in the menu):
+
+- **You**: health, blood (and blood type), shock, food, water, stamina, energy, heat comfort, wetness, bleeding
+  wounds, broken legs, sicknesses and the effects working on you, god mode, what's in your hands (health,
+  chamber, magazine), and your position.
+- **What you look at**, up to 80 m away (players, infected, animals, vehicles, items, buildings): class name,
+  distance, health of every damage zone and which zone you're aiming at, attachments and their health, items
+  inside, quantity, temperature, wetness, food stage, when it despawns, and for vehicles speed, engine rpm, fuel,
+  oil, coolant and brake fluid.
+- **Last hits**: the newest lines of the damage log.
+
+Only you can use it: the program reads your Steam ID from Steam on this PC (add more people's Steam64 IDs on
+**Test in DayZ**). Everything is done by the server, so the numbers are the real ones. Changes to config values
+(an item's weight, loot settings) still need a restart; this menu is for everything that happens while the game
+runs. Turn it off on **Test in DayZ** if you don't want it. **Never put `@YourMod_Test` on a public server**: it
+is only for your own test server, and the program only adds it there.
 
 ## Projects and files
 

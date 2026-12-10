@@ -24,6 +24,38 @@ public static partial class SteamLocator
         return result;
     }
 
+    [GeneratedRegex("\"(7656119\\d{10})\"\\s*\\{([^{}]*)\\}")]
+    private static partial Regex LoginUser();
+
+    /// <summary>
+    /// The Steam64 ID of the account last signed in to Steam on this PC, from config\loginusers.vdf:
+    /// the one marked MostRecent, else the newest Timestamp. Null when there is none.
+    /// </summary>
+    public static string? ParseLoginUsers(string vdf)
+    {
+        string? best = null;
+        long bestTime = -1;
+        foreach (Match m in LoginUser().Matches(vdf))
+        {
+            var body = m.Groups[2].Value;
+            if (Regex.IsMatch(body, "\"MostRecent\"\\s+\"1\"", RegexOptions.IgnoreCase)) return m.Groups[1].Value;
+            var t = Regex.Match(body, "\"Timestamp\"\\s+\"(\\d+)\"", RegexOptions.IgnoreCase);
+            var time = t.Success && long.TryParse(t.Groups[1].Value, out var v) ? v : 0;
+            if (time > bestTime) { bestTime = time; best = m.Groups[1].Value; }
+        }
+        return best;
+    }
+
+    /// <summary>The Steam64 ID of this PC's Steam user (for the Test menu), or null.</summary>
+    public static string? CurrentUserId(string? steamPath)
+    {
+        if (string.IsNullOrWhiteSpace(steamPath)) return null;
+        var vdf = Path.Combine(steamPath, "config", "loginusers.vdf");
+        try { return File.Exists(vdf) ? ParseLoginUsers(File.ReadAllText(vdf)) : null; }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
     /// <summary>All Steam library roots: the Steam folder itself plus the ones in libraryfolders.vdf.</summary>
     public static List<string> Libraries(string? steamPath)
     {

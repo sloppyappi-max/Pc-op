@@ -196,3 +196,20 @@ table.mods tr.off td { opacity: .5; }
 table.mods tr.own td { background: rgba(91, 107, 58, .18); }
 td.rb { white-space: nowrap; }
 @media (max-width: 720px) { #mapCanvas { height: 420px; } .maplegend { display: none; } }
+
+/* in-game Test menu card */
+.tm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; margin: 10px 0; }
+.tm-grid > div { background: var(--code); border-radius: 6px; padding: 8px 10px; }
+.tm-grid b { display: block; margin-bottom: 2px; }
+.tm-grid small { color: var(--mute); line-height: 1.35; display: block; font-size: 14px; }
+.tm-ids textarea { min-height: 56px; height: 64px; }
+.tm-prev .tm-screen { position: relative; width: 100%; aspect-ratio: 16 / 9; container-type: inline-size; overflow: hidden; margin: 6px 0 12px;
+  border-radius: 6px; background: linear-gradient(180deg, #3d4a52 0%, #5d6b55 55%, #3f4a33 100%); font-family: 'Segoe UI', system-ui, sans-serif; color: #e8ecef; }
+.tm-screen .lw { position: absolute; box-sizing: border-box; }
+.tm-screen .text, .tm-screen .multilinetext, .tm-screen .editbox { display: flex; align-items: center; overflow: hidden; line-height: 1.25; }
+.tm-screen .multilinetext { align-items: flex-start; white-space: pre-wrap; }
+.tm-screen .text span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tm-screen .editbox { background: rgba(0, 0, 0, .45); border: 1px solid rgba(255, 255, 255, .25); padding: 0 .5em; font-size: calc(16 * 100cqw / 1920); }
+.tm-screen .textlistbox { background: rgba(0, 0, 0, .35); overflow: hidden; font-size: calc(16 * 100cqw / 1920); padding: .2em 0; }
+.tm-screen .textlistbox div { padding: .15em .6em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tm-screen .textlistbox div.sel { background: rgba(80, 130, 200, .55); }

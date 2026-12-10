@@ -149,11 +149,20 @@ public static class ModFiles
     /// Installs the mod on a DayZ server: @mod folder, its .bikey (if signed) and, if the build has loot
     /// settings, types.xml registered in the mission's cfgeconomycore.xml. Returns a log for the user.
     /// </summary>
-    public static List<string> InstallToServer(string buildDir, string mod, string serverDir, string? mission)
+    /// <summary>Copies the Test menu mod (@mod_Test) next to the mod. Only for a local test server or game.</summary>
+    public static string InstallTestMenu(string buildDir, string mod, string targetDir)
+    {
+        var test = Launcher.TestMod(mod);
+        if (!Directory.Exists(Path.Combine(buildDir, "@" + test))) throw new DirectoryNotFoundException("The Test menu isn't in the build. Build the mod again with the Test menu switched on.");
+        return $"Copied @{test} (Test menu, only for testing) to {InstallModFolder(buildDir, test, targetDir)}";
+    }
+
+    public static List<string> InstallToServer(string buildDir, string mod, string serverDir, string? mission, bool testMenu = false)
     {
         var log = new List<string>();
         var dest = InstallModFolder(buildDir, mod, serverDir);
         log.Add($"Copied @{mod} to {dest}");
+        if (testMenu) log.Add(InstallTestMenu(buildDir, mod, serverDir));
 
         var keys = Path.Combine(dest, "keys");
         var bikeys = Directory.Exists(keys) ? Directory.GetFiles(keys, "*.bikey") : Array.Empty<string>();

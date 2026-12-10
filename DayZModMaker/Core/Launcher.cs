@@ -5,12 +5,16 @@ public static class Launcher
 {
     public const int Port = 2302;
 
-    public static string ServerArgs(string mod, bool clientNeeded) =>
+    /// <summary>With the Test menu (@mod_Test) both mods load on the server and in the game, even for a server-only mod.</summary>
+    public static string ServerArgs(string mod, bool clientNeeded, bool testMenu = false) =>
         $"-config=serverDZ.cfg -port={Port} -profiles=profiles -dologs -adminlog -netlog -freezecheck " +
-        $"\"{(clientNeeded ? "-mod" : "-servermod")}=@{mod}\"";
+        (testMenu ? $"\"-mod=@{mod};@{TestMod(mod)}\"" : $"\"{(clientNeeded ? "-mod" : "-servermod")}=@{mod}\"");
 
-    public static string GameArgs(string mod, bool clientNeeded) =>
-        (clientNeeded ? $"\"-mod=@{mod}\" " : "") + $"-connect=127.0.0.1 -port={Port}";
+    public static string GameArgs(string mod, bool clientNeeded, bool testMenu = false) =>
+        (testMenu ? $"\"-mod=@{mod};@{TestMod(mod)}\" " : clientNeeded ? $"\"-mod=@{mod}\" " : "") + $"-connect=127.0.0.1 -port={Port}";
+
+    /// <summary>The Test menu mod made for a mod (see testmenu.js).</summary>
+    public static string TestMod(string mod) => mod + "_Test";
 
     /// <summary>Server command line for a modded server: mods players also load, and server-only mods, in load order.</summary>
     public static string ServerArgs(IEnumerable<string> mods, IEnumerable<string> serverMods, int port = Port, int cpuCount = 0)

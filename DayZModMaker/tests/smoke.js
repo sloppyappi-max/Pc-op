@@ -6,7 +6,7 @@ const vm = require('vm');
 const ctx = { TextEncoder, TextDecoder, console };
 ctx.globalThis = ctx;
 vm.createContext(ctx);
-for (const f of ['pack.js', 'catalog.js', 'generate.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'ui', 'js', f), 'utf8'), ctx, { filename: f });
+for (const f of ['pack.js', 'catalog.js', 'generate.js', 'testmenu.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'ui', 'js', f), 'utf8'), ctx, { filename: f });
 const { DZPack: K, DZCatalog: C, DZGen: G } = ctx;
 const out = process.argv[2];
 let failed = 0;
@@ -154,7 +154,7 @@ assert(vfile('Vehicles.c').includes('static EntityAI Spawn(') && vfile('Vehicles
 assert(ms5.includes('MyServerFun_Vehicles.Spawn("OffroadHatchback", "6620 0 2470", 90, parts0, true);') && ms5.includes('"CarRadiator"'), 'vehicles get the preset parts when none are listed');
 assert(ms5.includes('{"HatchbackWheel", "HatchbackWheel", "CarBattery"}'), 'listed parts with x2');
 assert(!ms5.includes('bad car'), 'invalid vehicle skipped');
-assert(ms5.includes('CallLater(MyServerFun_Airdrop, 2700000, true)') && ms5.includes('names.Insert("Balota airstrip");') && ms5.includes('SetLifetime(2700)'), 'airdrop timer, points, lifetime');
+assert(ms5.includes('CallLater(MyServerFun_AirdropTimer, 2700000, true)') && ms5.includes('if (MyServerFun_Live.On("airdrop"))') && ms5.includes('names.Insert("Balota airstrip");') && ms5.includes('SetLifetime(2700)'), 'airdrop timer, points, lifetime');
 assert(ms5.includes('array<string> admins = {"76561198000000001"};') && ms5.includes('ChatMessageEventTypeID') && ms5.includes('cmd == "car"'), 'admin commands');
 vp.admin.commands = { car: false, kick: false };
 const ms6 = (G.generate(vp, new Map()).pboFiles.find((f) => f.path.endsWith('MissionServer.c')) || {}).data || '';
@@ -172,5 +172,48 @@ assert(dp.length === 3 && dp[0].name === 'Field one' && dp[1].z === 3 && dp[1].n
 
 const ed = G.parseEditorExport('SpawnObject("Land_Wall", "1 2 3", "90 0 0");\nSpawnObject( "Land_Tower" , "4.5 6 7", "0 0 0", 1.0);');
 assert(ed.length === 2 && ed[1].pos === '4.5 6 7', 'editor import');
+
+// ---- the in-game Test menu (testmenu.js)
+// rough Enforce checks: balanced braces and parentheses, nothing left over from the JS templates
+function scriptOk(name, text) {
+  const code = text.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/\/\/.*$/gm, '');
+  const n = (ch) => code.split(ch).length - 1;
+  assert(n('{') === n('}') && n('(') === n(')'), `${name}: braces ${n('{')}/${n('}')}, parens ${n('(')}/${n(')')}`);
+  assert(!/\$\{|undefined|NaN|\[object/.test(text), `${name}: template leftover`);
+}
+vp.admin.commands = {};
+const tr = G.generate(vp, new Map(), null, { ownerIds: ['76561198000000099', 'junk'] });
+assert(tr.test && tr.test.name === 'MyServerFun_Test', 'test menu built by default');
+const tfile = (n) => (tr.test.pboFiles.find((f) => f.path.endsWith(n)) || {}).data || '';
+for (const f of tr.test.pboFiles.filter((x) => /\.(c|cpp|layout)$/.test(x.path))) scriptOk('test ' + f.path, f.data);
+for (const f of tr.pboFiles.filter((x) => /\.(c|cpp)$/.test(x.path))) scriptOk('main ' + f.path, f.data);
+assert(tfile('config.cpp').includes('requiredAddons[] = {"DZ_Data", "DZ_Scripts", "MyServerFun"};'), 'test mod loads after the main mod');
+assert(tr.test.allowed.join() === '76561198000000099,76561198000000001', 'allowed ids: owner + admins, junk dropped: ' + tr.test.allowed.join());
+assert(tfile('Server.c').includes('m_Allowed.Insert("76561198000000099");'), 'owner id baked into the server side');
+assert(tr.files.some((f) => f.path === '@MyServerFun_Test/README_TEST_MENU.txt') && tr.files.some((f) => f.path === 'source/MyServerFun_Test/gui/MyServerFun_Test_menu.layout'), 'test mod files in the build');
+const live = tr.pboFiles.find((f) => f.path === 'scripts/3_Game/MyServerFun/Live.c');
+assert(live && live.data.includes('class MyServerFun_Live'), 'Live.c switches in the main mod');
+// every switch the menu offers is checked somewhere in the main mod, and every "Run now" method exists
+const mainCode = tr.pboFiles.map((f) => f.data).join('\n');
+const keys = [...tfile('Server.c').matchAll(/MyServerFun_Live\.On\("(\w+)"\)/g)].map((m) => m[1]);
+assert(keys.length >= 2 && keys.every((k) => mainCode.includes(`MyServerFun_Live.On("${k}")`)), 'menu switches match the main mod: ' + keys.join());
+const calls = [...tfile('MissionServer.c').matchAll(/ms\.(\w+)\(/g)].map((m) => m[1]);
+assert(calls.includes('MyServerFun_Airdrop') && calls.every((c) => mainCode.includes(`void ${c}(`)), 'run-now calls exist: ' + calls.join());
+assert(tfile('Menu.c').includes('Go to Balota airstrip') || tfile('Menu.c').includes('drop point Balota airstrip'), 'teleport places from the project');
+assert(tfile('Server.c').includes('if (type == "OffroadHatchback")'), 'spawned vehicles get their parts');
+const off = JSON.parse(JSON.stringify(vp)); off.testMenu = { enabled: false };
+assert(!G.generate(off, new Map()).test, 'test menu can be switched off');
+// a server-only mod keeps running server-only, even with the switches in 3_Game
+const so = C.TEMPLATES['Blank mod'](); so.features.joinLeave = true;
+const sr = G.generate(so, new Map());
+assert(!sr.client && sr.pboFiles.some((f) => f.path.endsWith('/Live.c')) && sr.test, 'server-only mod with switches stays server-only');
+assert(sr.test.pboFiles.find((f) => f.path.endsWith('Data.c')).data.includes('ApplyFlags'), 'game side follows the switches');
+const bare = C.TEMPLATES['Blank mod']();
+const br = G.generate(bare, new Map());
+assert(!br.pboFiles.some((f) => f.path.endsWith('/Live.c')) && !br.test.pboFiles.find((f) => f.path.endsWith('Data.c')).data.includes('_Live'), 'no switches when nothing to switch');
+assert(br.warnings.every((w) => !w.startsWith('Test menu')), 'no test menu warning in the browser');
+assert(G.generate(bare, new Map(), null, { ownerIds: [] }).warnings.some((w) => w.startsWith('Test menu')), 'warning when the desktop app found no Steam ID');
+const D = ctx.DZTest;
+assert(D.rpcBase('A') !== D.rpcBase('B') && D.rpcBase('A') === D.rpcBase('A'), 'rpc ids per mod');
 console.log(failed ? `${failed} check(s) failed` : 'All checks passed');
 process.exit(failed ? 1 : 0);

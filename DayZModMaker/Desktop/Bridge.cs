@@ -70,7 +70,7 @@ internal sealed class Bridge
                     open = ReadProject(_startupFile);
                     _startupFile = null;
                 }
-                return new { version = typeof(Bridge).Assembly.GetName().Version?.ToString(3), paths = PathsInfo(), open, associated = IsAssociated() };
+                return new { version = typeof(Bridge).Assembly.GetName().Version?.ToString(3), paths = PathsInfo(), open, associated = IsAssociated(), steamId = SteamLocator.CurrentUserId(SteamPath()) };
             }
             case "app.state":
                 _win.SetDocState(Str(a, "title") ?? "Untitled", a.TryGetProperty("dirty", out var d) && d.GetBoolean());
@@ -250,7 +250,8 @@ internal sealed class Bridge
                 var server = RequireServer();
                 var buildDir = BuildDir(mod);
                 var mission = _settings.Mission;
-                return await Task.Run(() => ModFiles.InstallToServer(buildDir, mod, server, mission));
+                var test = Bool(a, "test");
+                return await Task.Run(() => ModFiles.InstallToServer(buildDir, mod, server, mission, test));
             }
             case "install.game":
             {
@@ -258,8 +259,13 @@ internal sealed class Bridge
                 var game = _settings.DayZDir;
                 if (!SteamLocator.IsGameDir(game)) throw new InvalidOperationException("Set your DayZ game folder first.");
                 var buildDir = BuildDir(mod);
-                var dest = await Task.Run(() => ModFiles.InstallModFolder(buildDir, mod, game!));
-                return new[] { $"Copied @{mod} to {dest}" };
+                var test = Bool(a, "test");
+                return await Task.Run(() =>
+                {
+                    var log = new List<string> { $"Copied @{mod} to {ModFiles.InstallModFolder(buildDir, mod, game!)}" };
+                    if (test) log.Add(ModFiles.InstallTestMenu(buildDir, mod, game!));
+                    return log;
+                });
             }
             case "test.prepare":
                 return Launcher.PrepareTestServer(RequireServer());
@@ -279,7 +285,12 @@ internal sealed class Bridge
                     if (missing.Count > 0) throw new InvalidOperationException($"Not in your server folder yet: {string.Join(", ", missing)}. Use \"Set up my server\" on the Modded server page.");
                     args = Launcher.ServerArgs(mods, serverMods, Int(a, "port", Launcher.Port), Int(a, "cpu", 0));
                 }
-                else args = Launcher.ServerArgs(mod, Bool(a, "client"));
+                else
+                {
+                    var test = Bool(a, "test");
+                    if (test && !Directory.Exists(Path.Combine(server, "@" + Launcher.TestMod(mod)))) throw new InvalidOperationException("Install the mod on the server again: the Test menu isn't there yet.");
+                    args = Launcher.ServerArgs(mod, Bool(a, "client"), test);
+                }
                 _server = Process.Start(new ProcessStartInfo(Path.Combine(server, "DayZServer_x64.exe"), args)
                 {
                     WorkingDirectory = server, UseShellExecute = true,
@@ -423,9 +434,11 @@ internal sealed class Bridge
             {
                 var mod = ModArg(a);
                 var client = Bool(a, "client");
+                var testMenu = Bool(a, "test");
                 var game = _settings.DayZDir;
                 if (!SteamLocator.IsGameDir(game)) throw new InvalidOperationException("Set your DayZ game folder first.");
-                if (client && !Directory.Exists(Path.Combine(game!, "@" + mod))) throw new InvalidOperationException("Copy the mod to your DayZ game folder first.");
+                if ((client || testMenu) && !Directory.Exists(Path.Combine(game!, "@" + mod))) throw new InvalidOperationException("Copy the mod to your DayZ game folder first.");
+                if (testMenu && !Directory.Exists(Path.Combine(game!, "@" + Launcher.TestMod(mod)))) throw new InvalidOperationException("Copy the mod to your DayZ game folder again: the Test menu isn't there yet.");
                 string args;
                 if (a.TryGetProperty("mods", out var list) && list.ValueKind == JsonValueKind.Array)
                 {
@@ -445,7 +458,7 @@ internal sealed class Bridge
                     if (missing.Count > 0) throw new InvalidOperationException($"Your game doesn't have: {string.Join(", ", missing)}. Subscribe to them on the Steam Workshop (or copy them into your DayZ folder).");
                     args = Launcher.GameArgs(paths, Int(a, "port", Launcher.Port));
                 }
-                else args = Launcher.GameArgs(mod, client);
+                else args = Launcher.GameArgs(mod, client, testMenu);
                 Process.Start(new ProcessStartInfo(Path.Combine(game!, "DayZ_x64.exe"), args)
                 {
                     WorkingDirectory = game, UseShellExecute = true,

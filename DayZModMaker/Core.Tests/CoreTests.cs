@@ -1,3 +1,4 @@
+using System.Text;
 using DayZModMaker.Core;
 
 namespace DayZModMaker.Core.Tests;
@@ -31,6 +32,38 @@ public class SteamLocatorTests
         """;
         var libs = SteamLocator.ParseLibraryFolders(vdf);
         Assert.Equal(new[] { @"C:\Program Files (x86)\Steam", @"D:\SteamLibrary" }, libs);
+    }
+
+    [Fact]
+    public void FindsTheSignedInSteamUser()
+    {
+        var vdf = """
+        "users"
+        {
+        	"76561198000000001"
+        	{
+        		"AccountName"		"old"
+        		"MostRecent"		"0"
+        		"Timestamp"		"1700000000"
+        	}
+        	"76561198000000002"
+        	{
+        		"AccountName"		"main"
+        		"MostRecent"		"1"
+        		"Timestamp"		"1600000000"
+        	}
+        }
+        """;
+        Assert.Equal("76561198000000002", SteamLocator.ParseLoginUsers(vdf));
+        // nobody marked MostRecent: the newest sign-in
+        Assert.Equal("76561198000000001", SteamLocator.ParseLoginUsers(vdf.Replace("\"MostRecent\"\t\t\"1\"", "\"MostRecent\"\t\t\"0\"")));
+        Assert.Null(SteamLocator.ParseLoginUsers("\"users\" { }"));
+
+        using var t = new TempDir();
+        Directory.CreateDirectory(t.Sub("config"));
+        File.WriteAllText(t.Sub("config", "loginusers.vdf"), vdf);
+        Assert.Equal("76561198000000002", SteamLocator.CurrentUserId(t.Path));
+        Assert.Null(SteamLocator.CurrentUserId(t.Sub("nothing")));
     }
 
     [Fact]
@@ -188,8 +221,11 @@ public class ModFilesTests
         var globals = System.IO.Path.Combine(mission, "db", "globals.xml");
         File.WriteAllText(globals, "<variables>\n<var name=\"TimeLogin\" type=\"0\" value=\"15\"/>\n</variables>\n");
 
+        // the Test menu has to be in the build before it can be installed
+        Assert.Throws<DirectoryNotFoundException>(() => ModFiles.InstallToServer(build, "MyMod", server, "dayzOffline.chernarusplus", testMenu: true));
         var log = ModFiles.InstallToServer(build, "MyMod", server, "dayzOffline.chernarusplus");
         Assert.True(File.Exists(System.IO.Path.Combine(server, "@MyMod", "addons", "MyMod.pbo")));
+        Assert.False(Directory.Exists(System.IO.Path.Combine(server, "@MyMod_Test")));
         Assert.True(File.Exists(System.IO.Path.Combine(server, "keys", "MyMod.bikey")));
         Assert.True(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "types.xml")));
         Assert.True(File.Exists(System.IO.Path.Combine(mission, "mymod_ce", "cfgspawnabletypes.xml")));
@@ -226,6 +262,29 @@ public class LauncherAndLogsTests
         Assert.EndsWith("\"-servermod=@Tweaks\"", Launcher.ServerArgs("Tweaks", false));
         Assert.EndsWith("\"-mod=@Pack\"", Launcher.ServerArgs("Pack", true));
         Assert.Equal("\"-mod=@Pack\" -connect=127.0.0.1 -port=2302", Launcher.GameArgs("Pack", true));
+        // the Test menu loads both mods on both sides, even for a server-only mod
+        Assert.EndsWith("\"-mod=@Tweaks;@Tweaks_Test\"", Launcher.ServerArgs("Tweaks", false, testMenu: true));
+        Assert.Equal("\"-mod=@Tweaks;@Tweaks_Test\" -connect=127.0.0.1 -port=2302", Launcher.GameArgs("Tweaks", false, testMenu: true));
+        Assert.Equal("-connect=127.0.0.1 -port=2302", Launcher.GameArgs("Tweaks", false));
+    }
+
+    [Fact]
+    public void InstallsTheTestMenu()
+    {
+        using var t = new TempDir();
+        var build = ModFiles.WriteBuild(t.Sub("out"), "MyMod", new[]
+        {
+            ("@MyMod/addons/MyMod.pbo", Encoding.UTF8.GetBytes("pbo")), ("@MyMod_Test/addons/MyMod_Test.pbo", Encoding.UTF8.GetBytes("test")),
+        });
+        var server = t.Sub("server");
+        Directory.CreateDirectory(server);
+        var log = ModFiles.InstallToServer(build, "MyMod", server, null, testMenu: true);
+        Assert.True(File.Exists(System.IO.Path.Combine(server, "@MyMod_Test", "addons", "MyMod_Test.pbo")));
+        Assert.Contains(log, l => l.Contains("@MyMod_Test (Test menu"));
+        var game = t.Sub("game");
+        Directory.CreateDirectory(game);
+        ModFiles.InstallTestMenu(build, "MyMod", game);
+        Assert.True(File.Exists(System.IO.Path.Combine(game, "@MyMod_Test", "addons", "MyMod_Test.pbo")));
     }
 
     [Fact]

@@ -3,7 +3,8 @@
 > This repo also contains **[DayZ Mod Maker](DayZModMaker/README.md)**, a Windows program for making DayZ PC mods
 > (items, a loot editor, crafting, loadouts, safe zones, airdrops, ready-to-drive vehicles, admin chat commands,
 > events and economy settings, server settings, custom scripts), editing the map, and running a modded server with
-> Workshop mods, then testing it all on a local server with one click.
+> Workshop mods, then testing it all on a local server with one click, with an in-game test menu (spawn anything,
+> switch mod features live, reset without a restart, and live stats for you and whatever you look at).
 > Download `DayZModMaker-windows-x64` from the **Actions** tab.
 
 A family life manager for your Windows PC. The main screen is a calendar of the current month,

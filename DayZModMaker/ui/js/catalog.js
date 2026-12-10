@@ -286,6 +286,7 @@ void {MOD}_Tell(PlayerBase player, string text)
       admin: { enabled: false, ids: [], commands: {} },
       events: {},
       globals: {},
+      testMenu: { enabled: true, ids: '' },
       objects: [],
       removals: [],
       world: { map: 'chernarusplus', mission: 'dayzOffline.chernarusplus', size: 15360 },

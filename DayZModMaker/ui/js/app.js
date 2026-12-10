@@ -13,7 +13,10 @@
   let last = null;
   let lootDb = null; // a loaded types.xml: { file, list, map }
   let known = null;  // lower-case class names the game knows (from types.xml), for spelling checks
-  const gen = () => G.generate(P, assets, known);
+  let steamId = null; // this PC's Steam user (desktop), allowed to use the in-game Test menu
+  const gen = () => G.generate(P, assets, known, DESKTOP ? { ownerIds: steamId ? [steamId] : [] } : undefined);
+  // flags for installing and starting a local test: the Test menu loads both mods on both sides
+  const testArgs = (r) => ({ client: !!(r && r.client), test: !!(r && r.test) });
 
   // ------------------------------------------------------------ desktop bridge
   // Inside DayZModMaker.exe the page talks to Windows through WebView2 messages.
@@ -1179,10 +1182,20 @@
     const cpu = Math.max(0, Math.round(Number(P.modded.cpu)) || 0);
     const idOf = (name) => (r.mods.workshop.find((w) => w.name === name) || {}).id || '';
     const bat = r.files.find((f) => f.path === 'server/start_server.bat');
+    let mods = r.mods.client.slice();
+    let serverOnly = r.mods.server.slice();
+    if (r.test) {
+      // the Test menu needs your mod in the game too, then itself last
+      const own = '@' + r.mod;
+      serverOnly = serverOnly.filter((m) => m !== own);
+      if (!mods.includes(own)) mods.push(own);
+      mods = [...mods, '@' + r.test.name];
+    }
     return {
       setup: { mods: r.mods.workshop.map((w) => ({ name: w.name, id: w.id })), bat: bat ? bat.data : '', mission: String(P.world.mission || '').trim() },
-      server: { mods: r.mods.client, serverMods: r.mods.server, port, cpu },
-      game: { mods: r.mods.client.map((name) => ({ name, id: idOf(name) })), port },
+      server: { mods, serverMods: serverOnly, port, cpu },
+      game: { mods: mods.map((name) => ({ name, id: idOf(name) })), port },
+      test: !!r.test,
     };
   }
   function launchText(r) {
@@ -1196,8 +1209,8 @@
     if (r.errors.length) { go('build'); return toast('Fix the red items first'); }
     if (!(await build())) return;
     const md = moddedLaunch(r);
-    const steps = [['install.server', {}], ['server.installMods', md.setup]];
-    if (r.client && paths && paths.dayz.ok) steps.push(['install.game', {}]);
+    const steps = [['install.server', { test: !!r.test }], ['server.installMods', md.setup]];
+    if ((r.client || r.test) && paths && paths.dayz.ok) steps.push(['install.game', { test: !!r.test }]);
     for (const [cmd, args] of steps) {
       const res = await act(() => call(cmd, Object.assign({ mod: mod() }, args)));
       if (!res) break;
@@ -1361,6 +1374,97 @@
     return `<div class="msg">${esc(quick.step)}</div>`;
   }
   function renderQuick() { const b = $('#quickBox'); if (b) b.innerHTML = quickHtml(); }
+  function testMenuCard(r) {
+    const tm = P.testMenu || {};
+    const on = tm.enabled !== false;
+    const key = (window.DZTest && window.DZTest.KEY) || 'F8';
+    const ids = r.test ? r.test.allowed : G.testIds(P, DESKTOP ? { ownerIds: steamId ? [steamId] : [] } : null);
+    const who = !DESKTOP ? '' : steamId
+      ? `<div class="msg ok">Your Steam account (${esc(steamId)}) can use it${ids.length > 1 ? `, plus ${ids.length - 1} more ID${ids.length > 2 ? 's' : ''}` : ''}.</div>`
+      : `<div class="msg w">Your Steam ID wasn't found on this PC, so ${ids.length ? 'only the IDs below' : 'everyone who joins your test server'} can use it. Add yours below (steamid.io shows it).</div>`;
+    return `<div class="card"><h3>In-game Test menu <small class="hint">press ${key} in DayZ</small></h3>
+      ${chk('testMenu.enabled', on, 'Add the Test menu when I test', `A separate test-only mod (@${esc(r.mod)}_Test). Quick test and the steps below load it next to your mod. Never put it on a public server.`, true)}
+      ${on ? `<div class="tm-grid">
+        <div><b>Spawn</b><small>Every item, weapon, vehicle, infected and animal in the game, your mod's items first. In your hands, inventory, on the ground or where you look.</small></div>
+        <div><b>Player &amp; world</b><small>Heal, god mode, hunger, blood, legs, time of day, weather, teleport (also to your zones and drop points), repair or delete what you look at.</small></div>
+        <div><b>Your mod</b><small>Switch your mod's features on and off while the server runs, or all off to compare with vanilla. Run timed features (airdrops, messages) now.</small></div>
+        <div><b>Reset</b><small>Deletes what you spawned, time and weather back to normal, heals you, all features back on. No restart.</small></div>
+        <div><b>Stats</b><small>Exact server numbers: your health, blood, shock, food, water, stamina, sickness, every body part; the health of every part of what you look at, quantity, temperature, fuel and more.</small></div>
+        <div><b>Damage log</b><small>Every hit you deal or take: body part, weapon, ammo, damage, distance, health left. The last hits also show on screen.</small></div>
+      </div>
+      ${who}
+      <div class="tm-ids">${fld('More Steam64 IDs that can use it (one per line)', 'testMenu.ids', tm.ids || '', { area: true, mono: true, hint: 'Your admin IDs (Admin page) are added too.' })}</div>
+      <p class="hint">Changes to items, textures and other config still need a server restart. Build again after changing these settings.</p>
+      ${r.test ? `<details class="tm-prev"><summary>What it looks like in game</summary>${testPreview(r)}</details>` : ''}` : ''}
+    </div>`;
+  }
+
+  // ---- a picture of the in-game menu and overlay, drawn from the generated .layout files with sample numbers
+  function parseLayout(text) {
+    const L = String(text).split('\n').map((l) => l.trim()).filter(Boolean);
+    let i = 0;
+    const node = () => {
+      const m = /^(\w+)\s+(\w+)\s*\{$/.exec(L[i++]) || [];
+      const n = { type: m[1] || '', name: m[2] || '', p: {}, kids: [] };
+      while (i < L.length) {
+        const l = L[i];
+        if (l === '}') { i++; break; }
+        if (l === '{') { i++; while (i < L.length && L[i] !== '}') n.kids.push(node()); i++; continue; }
+        const pm = /^("[^"]*"|\S+)\s+(.*)$/.exec(l);
+        if (pm) n.p[pm[1].replace(/"/g, '')] = pm[2].replace(/^"(.*)"$/, '$1');
+        i++;
+      }
+      return n;
+    };
+    return node();
+  }
+  function layoutHtml(n, sample) {
+    const p = n.p;
+    const num = (v) => String(v || '').split(/\s+/).map(Number);
+    const [x, y] = num(p.position || '0 0');
+    const [w, h] = num(p.size || '1 1');
+    // exact sizes are pixels on a 1920 x 1080 screen; the picture scales with its width
+    const u = (v, exact) => (exact === '1' ? `calc(${v} * 100cqw / 1920)` : `${v * 100}%`);
+    const st = [p.halign === 'right_ref' ? `right:${u(x, p.hexactpos)}` : `left:${u(x, p.hexactpos)}`,
+      `top:${u(y, p.vexactpos)}`, `width:${u(w, p.hexactsize)}`, `height:${u(h, p.vexactsize)}`];
+    const bg = (sample.bg || {})[n.name];
+    if (bg) st.push(`background:${bg}`);
+    else if (p.color && n.type === 'PanelWidgetClass') {
+      const [r, g, b, a] = num(p.color);
+      st.push(`background:rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${a})`);
+    }
+    if (p['exact text size']) st.push(`font-size:calc(${p['exact text size']} * 100cqw / 1920)`);
+    if (p['text halign'] === 'center') st.push('justify-content:center;text-align:center');
+    if (p.visible === '0') st.push('display:none');
+    const s = sample[n.name];
+    let inner = '';
+    if (n.type === 'TextListboxWidgetClass') inner = (s || []).map((row, k) => `<div class="${k === (sample.sel || {})[n.name] ? 'sel' : ''}">${esc(row)}</div>`).join('');
+    else if (/^(Text|MultilineText|EditBox)WidgetClass$/.test(n.type)) inner = `<span>${esc(s != null ? s : p.text || '')}</span>`;
+    return `<div class="lw ${n.type.replace('WidgetClass', '').toLowerCase()}" style="${st.join(';')}">${inner}${n.kids.map((c) => layoutHtml(c, sample)).join('')}</div>`;
+  }
+  function testPreview(r) {
+    const T = r.test.name;
+    const lay = (n) => (r.test.pboFiles.find((f) => f.path === `gui/${T}_${n}.layout`) || {}).data || '';
+    const own = (P.items || []).map((i) => i.cls).filter(Boolean);
+    const menu = {
+      cats: ['Your mod', 'Weapons', 'Magazines & ammo', 'Clothing', 'Food & drink', 'Items & tools', 'Vehicles', 'Infected', 'Animals', 'Buildings & objects', 'Everything'],
+      list: own.length ? own.map((c) => `${c}   (${c})`) : ['KA-M   (AKM)', 'M4-A1   (M4A1)', 'Mosin 91/30   (Mosin9130)', 'SVD   (SVD)', 'Blaze   (B95)', 'FX-45   (FNX45)', 'Sporter 22   (Ruger1022)', 'BK-133   (Mp133Shotgun)', 'Vaiga   (Saiga)'],
+      sel: { cats: own.length ? 0 : 1, list: 0 },
+      bg: { tab0_bg: 'rgb(52,92,150)' },
+      search: '', btn0_t: 'In hands', btn1_t: 'In inventory', btn2_t: 'On the ground', btn3_t: 'Where I look',
+      info: 'Pick something, then a button below. Double-click puts it in your hands (or on the ground).\n\nVehicles come with every part and full fluids. Infected and animals appear in front of you.\n\nReset deletes everything you spawned.',
+      status: own.length ? `Spawned ${own[0]} in your hands. Reset removes it.` : 'Spawned KA-M (AKM) in your hands. Reset removes it.',
+    };
+    const hud = {
+      you_text: 'YOU   (F8: Test menu)\nSurvivor\nHealth 100 / 100    Blood 5000 / 5000    Shock 100 / 100\nFood 1543 / 20000    Water 2310 / 5000    Stamina 100 / 100\nHeat comfort 0.2    Wet 0    Bleeding 0    Legs OK\nSick: none    God mode: off\nIn hands: KA-M (AKM)  100 / 100  chamber loaded  magazine 30 / 30\nPosition 4521.3 / 10213.8  height 341.2',
+      target_text: 'LOOKING AT\nInfected  (ZmbM_HermitSkinny_Beige)\nDistance 23.4 m\nHealth 40 / 100  (Damaged)\nAiming at Head  0 / 100\nAttachments 2    Items inside 3',
+      log_text: 'LAST HITS\n14:02:11  You hit Infected (ZmbM_HermitSkinny_Beige) in Head with KA-M [Bullet_762x39]: -60 health, -0 blood, -100 shock, 23.4 m. Left 40\n14:01:58  Infected (ZmbM_HermitSkinny_Beige) hit you in Torso with bare hands: -4.5 health, -50 blood, -10 shock, 1.2 m. Left 95.5',
+    };
+    return `<p class="hint">Drawn from the menu's layout files with sample numbers. DayZ draws it with its own fonts, so it looks a little different in game.</p>
+      <div class="tm-screen">${layoutHtml(parseLayout(lay('menu')), menu)}</div>
+      <p class="hint">The stats overlay while the menu is closed:</p>
+      <div class="tm-screen game">${layoutHtml(parseLayout(lay('hud')), hud)}</div>`;
+  }
 
   R.test = () => {
     const r = gen();
@@ -1383,11 +1487,12 @@
         ${P.modded.enabled ? `<div class="msg ok">Modded server is on: Quick test also sets up and loads ${r.mods.workshop.length} other mod${r.mods.workshop.length === 1 ? '' : 's'} on port ${esc(P.modded.port || 2302)}. <button class="small" data-act="go" data-v="modded">Change</button></div>` : ''}
         <div id="quickBox">${quickHtml()}</div>
       </div>
+      ${testMenuCard(r)}
       <div class="card"><h3>Step by step</h3>
         <ol class="steps">
           <li><div><b>Build it</b>${isBuilt ? ` <span class="okt">done at ${esc(built.at)}</span>` : ''}</div><button data-act="build" ${r.errors.length ? 'disabled' : ''}>${isBuilt ? 'Build again' : 'Build mod'}</button></li>
           <li><div><b>Install it on your server</b><br><small class="hint">Copies @${esc(r.mod)}${r.client ? '' : ' (server only)'}, its key if signed${last && last.files.some((f) => f.path === 'server/types.xml') ? ', and your loot settings into the mission' : ''}.</small></div><button data-act="install-server" ${pth.server.ok ? '' : 'disabled'}>Install on server</button></li>
-          ${r.client ? `<li><div><b>Copy it to your game</b><br><small class="hint">Players need it too. This copies @${esc(r.mod)} into your DayZ folder.</small></div><button data-act="install-game" ${pth.dayz.ok ? '' : 'disabled'}>Copy to DayZ</button></li>` : ''}
+          ${r.client || r.test ? `<li><div><b>Copy it to your game</b><br><small class="hint">${r.client ? 'Players need it too. ' : 'Your game needs it for the Test menu. '}This copies @${esc(r.mod)}${r.test ? ` and @${esc(r.test.name)}` : ''} into your DayZ folder.</small></div><button data-act="install-game" ${pth.dayz.ok ? '' : 'disabled'}>Copy to DayZ</button></li>` : ''}
           <li><div><b>Set the server up for local testing</b> <small class="hint">(once)</small><br><small class="hint">Turns off signature checks and BattlEye in serverDZ.cfg so an unsigned test mod and a game started from here can join. A backup is made. Undo it before opening the server to players.</small></div><button data-act="prepare" ${pth.server.ok ? '' : 'disabled'}>Set up</button></li>
           <li><div><b>Start the server</b><br><small class="hint">Wait until its window says it's ready (a minute or two). Stop it before starting a new build.</small></div><div class="row"><button data-act="stop-server" ${pth.server.ok ? '' : 'disabled'}>Stop</button><button data-act="launch-server" ${pth.server.ok ? '' : 'disabled'}>Start server</button></div></li>
           <li><div><b>Start DayZ and join</b><br><small class="hint">Steam must be running.</small></div><button class="primary" data-act="launch-game" ${pth.dayz.ok ? '' : 'disabled'}>Play</button></li>
@@ -1780,10 +1885,10 @@
     },
     'choose-path': async (v) => { const r = await act(() => call('paths.choose', { which: v })); if (r) { paths = r; renderEditor(); } },
     detect: async () => { const r = await act(() => call('paths.detect')); if (r) { paths = r; renderEditor(); toast('Searched your Steam libraries'); } },
-    'install-server': () => runStep('install.server'),
-    'install-game': () => runStep('install.game'),
+    'install-server': () => runStep('install.server', { test: !!(last && last.test) }),
+    'install-game': () => runStep('install.game', { test: !!(last && last.test) }),
     prepare: async () => { if (await ask('Change serverDZ.cfg for local testing (verifySignatures = 0, BattlEye = 0)? A backup is made first.')) runStep('test.prepare'); },
-    'launch-server': async () => { const md = moddedLaunch(gen()); await runStep('launch.server', md ? md.server : { client: !!(last && last.client) }); pollServer(); },
+    'launch-server': async () => { const md = moddedLaunch(gen()); await runStep('launch.server', md ? md.server : testArgs(last)); pollServer(); },
     'stop-server': async () => { await runStep('server.stop', {}, false); await pollServer(); if (ui.sec === 'test' || ui.sec === 'modded') renderEditor(); },
     'restore-server': async () => {
       if (await ask('Put back the newest backups of serverDZ.cfg and cfgeconomycore.xml?')) runStep('server.restoreBackups');
@@ -1796,7 +1901,7 @@
       const r = await act(() => call('app.associate'));
       if (r) { associated = r.associated; renderEditor(); toast('.dzmod files now open in DayZ Mod Maker'); }
     },
-    'launch-game': () => { const md = moddedLaunch(gen()); runStep('launch.game', md ? md.game : { client: !!(last && last.client) }); },
+    'launch-game': () => { const md = moddedLaunch(gen()); runStep('launch.game', md ? md.game : testArgs(last)); },
     logs: () => readLogs(true),
     convert: async () => {
       const list = await act(() => call('tools.convert'));
@@ -2013,7 +2118,9 @@
   }
   function buildFiles(r) {
     const pbo = K.buildPbo(r.pboFiles, { prefix: r.mod });
-    return [...r.files, { path: `@${r.mod}/addons/${r.mod}.pbo`, data: pbo }, { path: `${r.mod}.dzmod`, data: projectJson() }];
+    const out = [...r.files, { path: `@${r.mod}/addons/${r.mod}.pbo`, data: pbo }, { path: `${r.mod}.dzmod`, data: projectJson() }];
+    if (r.test) out.push({ path: `@${r.test.name}/addons/${r.test.name}.pbo`, data: K.buildPbo(r.test.pboFiles, { prefix: r.test.name }) });
+    return out;
   }
   function zipBytes(r) {
     return K.buildZip(buildFiles(r).map((f) => ({ path: `${r.mod}/${f.path}`, data: f.data })));
@@ -2052,16 +2159,17 @@
     if (quick) return;
     const r0 = gen();
     const client = !!r0.client;
+    const test = !!r0.test;
     const md = moddedLaunch(r0);
     quick = { step: 'Building…' };
     renderQuick();
     try {
       if (!(await build())) throw new Error('The build didn\'t finish, so the quick test stopped.');
-      const steps = [['Installing on your server…', 'install.server'], ...(client ? [['Copying to your DayZ folder…', 'install.game']] : []),
+      const steps = [['Installing on your server…', 'install.server', { test }], ...(client || test ? [['Copying to your DayZ folder…', 'install.game', { test }]] : []),
         ...(md ? [['Setting up the modded server…', 'server.installMods', md.setup]] : []),
         ['Setting the server up for local testing…', 'test.prepare']];
       if ((await call('server.status')).running) steps.push(['Stopping the old server…', 'server.stop']);
-      steps.push(['Starting the server…', 'launch.server', md ? md.server : { client }]);
+      steps.push(['Starting the server…', 'launch.server', md ? md.server : { client, test }]);
       for (const [label, cmd, args] of steps) {
         quick.step = label;
         renderQuick();
@@ -2087,7 +2195,7 @@
     quick = null;
     renderQuick();
     const md = moddedLaunch(gen());
-    await runStep('launch.game', md ? md.game : { client: !!(last && last.client) }, false);
+    await runStep('launch.game', md ? md.game : testArgs(last), false);
     if (ui.sec === 'test') renderEditor();
   }
   async function pollServer() {
@@ -2212,6 +2320,7 @@
       if (s) {
         paths = s.paths;
         associated = s.associated !== false;
+        steamId = s.steamId || null;
         // a double-clicked .dzmod file; don't silently replace unsaved work from last time
         if (s.open && (!doc.dirty || (await ask(`Your last project has unsaved changes. Open ${s.open.name} anyway? Choose No to keep working on the last project.`)))) {
           try { openProject(s.open.text, s.open.path); return; } catch (err) { notify('Could not open ' + s.open.name, 'e'); }
