@@ -1929,7 +1929,7 @@
     'launch-server': async () => { const md = moddedLaunch(gen()); await runStep('launch.server', md ? md.server : testArgs(last)); pollServer(); },
     'stop-server': async () => { await runStep('server.stop', {}, false); await pollServer(); if (ui.sec === 'test' || ui.sec === 'modded') renderEditor(); },
     'restore-server': async () => {
-      if (await ask('Put back the newest backups of serverDZ.cfg and cfgeconomycore.xml?')) runStep('server.restoreBackups');
+      if (await ask('Put back the newest backups of serverDZ.cfg, cfgeconomycore.xml and globals.xml?')) runStep('server.restoreBackups');
     },
     quick: () => quickTest(),
     'quick-join': () => quickJoin(),

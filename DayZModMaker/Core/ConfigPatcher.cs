@@ -127,11 +127,21 @@ public static class ConfigPatcher
         return Path.GetFileName(bak);
     }
 
-    /// <summary>Copies a file to name.bak-yyyyMMdd-HHmmss next to it and returns the backup path.</summary>
+    /// <summary>
+    /// Copies a file to name.bak-yyyyMMdd-HHmmss-fff next to it and returns the backup path. An older backup is
+    /// never overwritten: two changes moments apart (the map, then test settings) each keep their own, so the
+    /// first one still holds the original file. The names sort oldest to newest.
+    /// </summary>
     public static string Backup(string file)
     {
-        var bak = $"{file}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
-        File.Copy(file, bak, overwrite: true);
+        var when = DateTime.Now;
+        string bak;
+        do
+        {
+            bak = $"{file}.bak-{when:yyyyMMdd-HHmmss-fff}";
+            when = when.AddMilliseconds(1);
+        } while (File.Exists(bak));
+        File.Copy(file, bak, overwrite: false);
         return bak;
     }
 }

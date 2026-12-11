@@ -301,5 +301,59 @@ const dcfg = G.generate(dup, new Map()).pboFiles.find((f) => f.path === 'config.
 assert(dcfg.includes('weight = 900;') && !dcfg.includes('weight = 500;'), 'extra config wins over the fields');
 const D = ctx.DZTest;
 assert(D.rpcBase('A') !== D.rpcBase('B') && D.rpcBase('A') === D.rpcBase('A'), 'rpc ids per mod');
+
+// ---- found in a full error review: keep them from coming back
+// the Test menu's "Save to mod" message: the fields the game sends, the count the server waits for, and SetValue's parameters agree
+{
+  const code = tr.test.pboFiles.filter((f) => /\.c$/.test(f.path)).map((f) => f.data).join('\n');
+  const send = /_Data\.Send\("edit", "set\|"([^;]*)\);/.exec(code);
+  const sent = send ? 2 + (send[1].match(/"\|"/g) || []).length : 0; // "set", the first field, then one per separator
+  const recv = /what == "set" && a\.Count\(\) >= (\d+)\)\s*SetValue\(([^;]*)\);/.exec(code);
+  const decl = /void SetValue\(([^)]*)\)/.exec(code);
+  const args = recv ? recv[2].split(',').length : -1;
+  const params = decl ? decl[1].split(',').length : -2;
+  assert(sent === 7 && recv && +recv[1] === sent && recv[2].includes(`a[${sent - 1}]`) && args === params,
+    `"Save to mod" message: the game sends ${sent} fields, the server waits for ${recv && recv[1]}, SetValue gets ${args} of ${params}`);
+}
+// mod names that are script words, or DayZ's own DZ_ prefix
+assert(G.modId({ meta: { name: 'class' } }) === 'classMod' && G.modId({ meta: { name: 'DZ_Data' } }) === 'MyDZ_Data', 'reserved mod names: ' + G.modId({ meta: { name: 'class' } }));
+// globals_changes.xml is one well-formed <variables> block
+assert(/^<!--[\s\S]*?-->\n<variables>\n(\t<var name="\w+" type="[01]" value="[\d.]+"\/>\n)+<\/variables>\n$/.test(gx), 'globals_changes.xml is well-formed: ' + gx);
+// class names that would break config.cpp are errors, not a broken build
+{
+  const bad = C.TEMPLATES['Clothing pack (retextures)']();
+  bad.overrides = [{ cls: 'AK-M', parent: 'Rifle Base', section: 'CfgWeapons', addon: 'DZ_Weapons_Firearms_AKM', props: 'weight = 1;' }];
+  bad.items[0].custom = true;
+  bad.items[0].base = 'Hoodie ColorBase';
+  const be = G.generate(bad, new Map()).errors.join(' | ');
+  assert(be.includes('AK-M: class names') && be.includes('AK-M: the parent class') && be.includes('the class it\'s based on'), 'bad class names are errors: ' + be);
+  bad.modded = Object.assign({}, bad.modded, { enabled: true });
+  bad.world = Object.assign({}, bad.world, { mission: 'my map & more' });
+  assert(G.generate(bad, new Map()).errors.some((e) => e.includes('mission folder')), 'a mission folder name the server can\'t use is an error');
+}
+// text people type can't break the scripts or files: quotes, backslashes, |, tags and new lines
+{
+  const nasty = 'say "hi" \\ back | pipe; <b>&</b>\nnext line\r\nlast line';
+  const np = C.TEMPLATES['Vehicles, airdrops & admin']();
+  np.meta.author = nasty; np.meta.description = nasty;
+  np.items.push(Object.assign(C.makeItem(C.BASES[0], 'MyServerFun_Shirt'), { displayName: nasty, description: nasty }));
+  Object.assign(np.features, { welcome: { enabled: true, title: nasty, text: nasty, seconds: 10 }, broadcast: { enabled: true, minutes: 20, title: nasty, messages: [nasty] } });
+  np.features.zones = { enabled: true, god: true, message: true, clearAI: false, list: [{ name: nasty, pos: '3700 5985', radius: 150 }] };
+  np.features.airdrop.message = nasty;
+  np.server = Object.assign({}, np.server, { hostname: nasty });
+  const nr = G.generate(np, new Map(), null, { ownerIds: ['76561198000000099'] });
+  assert(nr.errors.length === 0, 'odd text is allowed: ' + nr.errors.join(' | '));
+  for (const f of [...nr.pboFiles, ...nr.test.pboFiles, ...nr.files]) {
+    if (typeof f.data !== 'string' || /\.txt$/.test(f.path)) continue; // READMEs can keep the description's lines
+    // a new line typed in a text box never starts a line of its own in a generated file
+    assert(!/^(next line|last line)/m.test(f.data), `odd text leaks a raw new line into ${f.path}`);
+    if (/\.c$/.test(f.path)) scriptOk('odd text ' + f.path, f.data);
+  }
+  const ncfg = nr.pboFiles.find((f) => f.path === 'config.cpp').data;
+  assert(ncfg.includes('displayName = "say ""hi"" \\ back | pipe; <b>&</b> next line last line";'), 'config.cpp strings double their quotes');
+  const nms = nr.pboFiles.find((f) => f.path.endsWith('5_Mission/MyServerFun/MissionServer.c')).data;
+  assert(nms.includes('names.Insert("say \\"hi\\" \\\\ back | pipe; <b>&</b>\\nnext line\\nlast line");'), 'script strings escape quotes, backslashes and new lines');
+  assert((nr.files.find((f) => f.path === 'server/serverDZ_settings.cfg') || {}).data.includes('hostname = "say hi \\ back | pipe <b>&</b>next linelast line";'), 'serverDZ.cfg text loses quotes, ; and new lines');
+}
 console.log(failed ? `${failed} check(s) failed` : 'All checks passed');
 process.exit(failed ? 1 : 0);

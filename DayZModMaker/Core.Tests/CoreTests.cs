@@ -152,6 +152,27 @@ public class ConfigPatcherTests
     }
 
     [Fact]
+    public void BackupsMadeTogetherKeepTheOriginal()
+    {
+        // the map, then the test settings: two changes to serverDZ.cfg in the same second
+        using var t = new TempDir();
+        var f = t.Sub("serverDZ.cfg");
+        File.WriteAllText(f + ".bak-20240101-000000", "older format");
+        File.WriteAllText(f, "original");
+        var first = ConfigPatcher.Backup(f);
+        File.WriteAllText(f, "map set");
+        var second = ConfigPatcher.Backup(f);
+        File.WriteAllText(f, "test settings");
+        Assert.NotEqual(first, second);
+        Assert.Equal("original", File.ReadAllText(first));
+        Assert.Equal(System.IO.Path.GetFileName(second), ConfigPatcher.RestoreLatestBackup(f));
+        Assert.Equal("map set", File.ReadAllText(f));
+        Assert.Equal(System.IO.Path.GetFileName(first), ConfigPatcher.RestoreLatestBackup(f));
+        Assert.Equal("original", File.ReadAllText(f));
+        Assert.Equal("serverDZ.cfg.bak-20240101-000000", ConfigPatcher.RestoreLatestBackup(f));
+    }
+
+    [Fact]
     public void RejectsBrokenEconomyFile() =>
         Assert.Throws<InvalidDataException>(() => ConfigPatcher.AddCeFolder("<economycore>", "x"));
 

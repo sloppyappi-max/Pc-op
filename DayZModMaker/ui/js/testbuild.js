@@ -841,8 +841,8 @@ ${objs.map((o) => `\t\tAdd(${o.src}, ${es(o.type)}, "${v3(o.pos)}", "${v3(o.ori)
 			string cond = a[3];
 			Condition(srv, player, EntityAI.Cast(GetGame().GetObjectByNetworkId(lowText.ToInt(), highText.ToInt())), cond);
 		}
-		else if (what == "set" && a.Count() >= 8)
-			SetValue(srv, player, a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+		else if (what == "set" && a.Count() >= 7)
+			SetValue(srv, player, a[1], a[2], a[3], a[4], a[5], a[6]);
 	}
 
 	void Condition(${T}_Server srv, PlayerBase player, EntityAI e, string cond)
@@ -2208,8 +2208,11 @@ ${SETTINGS.map(([key, label, kind, ownOnly]) => `\t\t${ownOnly ? 'if (own)\n\t\t
 		string parent = s_Parent;
 		if (parent == "")
 			parent = "-";
-		${T}_Data.Send("edit", "set|" + s_Cls + "|" + key + "|" + value + "|" + parent + "|" + s_Section + "|" + Addon());
-		s_Set.Set(s_Cls + "|" + key, value);
+		// "|" separates the fields of the message
+		string clean = value;
+		clean.Replace("|", "/");
+		${T}_Data.Send("edit", "set|" + s_Cls + "|" + key + "|" + clean + "|" + parent + "|" + s_Section + "|" + Addon());
+		s_Set.Set(s_Cls + "|" + key, clean);
 		m.Fill();
 	}
 

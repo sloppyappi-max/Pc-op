@@ -158,6 +158,7 @@ Only when you click the button for it:
   alone), copies each mod's `.bikey` into the server's `keys` folder, writes `start_server.bat` (an older one that
   differs is backed up), and sets `template` in `serverDZ.cfg` to the map you picked (backup first).
 - **Undo server changes**: puts the newest backups of `serverDZ.cfg`, `cfgeconomycore.xml` and `globals.xml` back.
+  Every change keeps its own dated backup, so clicking it again goes back one more change.
 - **Stop server**: closes the DayZ Server started from your server folder.
 - **Add to my mod** (also part of Build mod and Quick test): reads `profiles\YourMod_Test\changes.json` in the
   server folder, which the Test menu writes; then deletes it (server stopped) or writes `imported.json` next to it
@@ -203,7 +204,7 @@ Only when you click the button for it:
 | `Desktop/` | The Windows program (WPF + WebView2). `Bridge.cs` handles the editor's requests: dialogs, files, Steam folders, DayZ Tools, launching DayZ. |
 | `Core/` | File, Steam, Workshop, server-config, signing and log logic, with no UI. |
 | `Core.Tests/` | Tests for `Core` (`dotnet test DayZModMaker/Core.Tests`). |
-| `tests/smoke.js` | Builds every template and checks the PBOs (`node DayZModMaker/tests/smoke.js`). |
+| `tests/smoke.js` | Builds every template and checks the PBOs, the generated scripts and files, and the Test menu's messages (`node DayZModMaker/tests/smoke.js`). |
 
 Build the program on Windows:
 

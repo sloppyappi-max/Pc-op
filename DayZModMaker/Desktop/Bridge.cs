@@ -468,6 +468,7 @@ internal sealed class Bridge
                 if ((client || testMenu) && !Directory.Exists(Path.Combine(game!, "@" + mod))) throw new InvalidOperationException("Copy the mod to your DayZ game folder first.");
                 if (testMenu && !Directory.Exists(Path.Combine(game!, "@" + Launcher.TestMod(mod)))) throw new InvalidOperationException("Copy the mod to your DayZ game folder again: the Test menu isn't there yet.");
                 string args;
+                var port = Launcher.Port;
                 if (a.TryGetProperty("mods", out var list) && list.ValueKind == JsonValueKind.Array)
                 {
                     // a modded server: Workshop mods load straight from Steam's download folder, others from the game folder
@@ -484,14 +485,15 @@ internal sealed class Bridge
                         else missing.Add(name);
                     }
                     if (missing.Count > 0) throw new InvalidOperationException($"Your game doesn't have: {string.Join(", ", missing)}. Subscribe to them on the Steam Workshop (or copy them into your DayZ folder).");
-                    args = Launcher.GameArgs(paths, Int(a, "port", Launcher.Port));
+                    port = Int(a, "port", Launcher.Port);
+                    args = Launcher.GameArgs(paths, port);
                 }
                 else args = Launcher.GameArgs(mod, client, testMenu);
                 Process.Start(new ProcessStartInfo(Path.Combine(game!, "DayZ_x64.exe"), args)
                 {
                     WorkingDirectory = game, UseShellExecute = true,
                 });
-                return new[] { "Started DayZ. Steam must be running. It joins your local server on port 2302." };
+                return new[] { $"Started DayZ. Steam must be running. It joins your local server on port {port}." };
             }
             case "logs.read":
             {

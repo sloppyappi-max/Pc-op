@@ -3,16 +3,24 @@
   'use strict';
   const T = '\t';
 
+  // words config.cpp or Enforce Script won't take as a class name
+  const RESERVED = new Set(['class', 'delete', 'enum', 'extends', 'modded', 'new', 'null', 'this', 'super', 'true', 'false', 'if', 'else',
+    'for', 'foreach', 'while', 'do', 'switch', 'case', 'default', 'return', 'break', 'continue', 'typedef', 'thread', 'static', 'private',
+    'protected', 'override', 'ref', 'const', 'auto', 'autoptr', 'void', 'int', 'float', 'bool', 'string', 'vector', 'typename', 'func',
+    'out', 'inout', 'local', 'native', 'proto', 'sealed', 'external', 'event', 'owned', 'notnull', 'volatile', 'reference', 'include']);
   function modId(p) {
     let s = String(p.meta.name || '').replace(/[^A-Za-z0-9_]/g, '');
     if (!s) s = 'MyMod';
     if (!/^[A-Za-z]/.test(s)) s = 'M' + s;
+    if (RESERVED.has(s.toLowerCase())) s += 'Mod';
+    // DZ_ is DayZ's own prefix (DZ_Data, DZ_Scripts...): a mod with one of those names would replace part of the game
+    if (/^DZ_/i.test(s)) s = 'My' + s;
     return s;
   }
   const trim = (s) => String(s ?? '').trim();
   const validCls = (s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
-  const cstr = (s) => '"' + String(s ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ') + '"';
-  const es = (s) => '"' + String(s ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n') + '"';
+  const cstr = (s) => '"' + String(s ?? '').replace(/"/g, '""').replace(/\r\n|[\r\n]/g, ' ') + '"';
+  const es = (s) => '"' + String(s ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r\n|[\r\n]/g, '\\n') + '"';
   const num = (v) => { if (v === '' || v == null) return null; const x = Number(v); return Number.isFinite(x) ? x : null; };
   const indent = (text, pad) => String(text).split('\n').map((l) => (l.trim() ? pad + l : '')).join('\n');
   const xml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -213,8 +221,8 @@
     const vals = globalValues(p);
     if (!vals.length) return null;
     return '<!-- DayZ Mod Maker: in mpmissions\\<your mission>\\db\\globals.xml, change these lines to the values below.\n' +
-      '     (The desktop app does it for you: Server settings > Save to my server.) -->\n' +
-      vals.map((x) => `<var name="${x.name}" type="${x.type}" value="${x.value}"/>`).join('\n') + '\n';
+      '     (The desktop app does it for you: Server settings > Save to my server.) -->\n<variables>\n' +
+      vals.map((x) => `\t<var name="${x.name}" type="${x.type}" value="${x.value}"/>`).join('\n') + '\n</variables>\n';
   }
 
   // 4_World: spawning a vehicle with all its parts (fixed spots and the /car command)
@@ -1005,7 +1013,7 @@ ${tellAll('Restart', 'text', 12)}
       live.push({ key: 'zones', label: 'Safe zones' });
       onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_CheckZones, 2000, true);`);
       if (z.clearAI) onInit.push(`		GetGame().GetCallQueue(CALL_CATEGORY_GAMEPLAY).CallLater(${mod}_ClearZones, 10000, true);`);
-      let body = `	// Safe zones: ${zones.map((x) => x.name).join(', ')}\n`;
+      let body = `	// Safe zones: ${zones.map((x) => x.name).join(', ').replace(/[\r\n]+/g, ' ')}\n`;
       body += `	void ${mod}_ZoneSetup(out array<vector> centers, out array<float> radii, out array<string> names)\n\t{\n`;
       body += '\t\tcenters = new array<vector>;\n\t\tradii = new array<float>;\n\t\tnames = new array<string>;\n';
       zones.forEach((x) => {
@@ -1499,6 +1507,7 @@ class ${mod}_Live
       if (c && seen.has(c)) errors.push(`${label}: two items have the same class name.`);
       seen.add(c);
       if (!trim(it.base)) errors.push(`${label}: pick what it's based on.`);
+      else if (!validCls(trim(it.base))) errors.push(`${label}: the class it's based on can only use letters, numbers and _ (no spaces).`);
       if (it.custom && !trim(it.addon)) warnings.push(`${label}: no "comes from addon" set. If the game says the base class is undefined, add the vanilla addon name.`);
       const assetPaths = new Set((p.assets || []).map((a) => a.path.toLowerCase()));
       (it.textures || []).forEach((t) => {
@@ -1518,6 +1527,8 @@ class ${mod}_Live
     (p.overrides || []).forEach((o, i) => {
       const label = trim(o.cls) || `Change ${i + 1}`;
       if (!trim(o.cls)) errors.push(`${label}: needs the vanilla class name.`);
+      else if (!validCls(trim(o.cls))) errors.push(`${label}: class names can only use letters, numbers and _ (no spaces).`);
+      if (trim(o.parent) && !validCls(trim(o.parent))) errors.push(`${label}: the parent class can only use letters, numbers and _ (no spaces).`);
       if (trim(o.props) && !trim(o.parent)) errors.push(`${label}: changing config needs the vanilla parent class (exactly as in the game's config).`);
       if (trim(o.props) && !trim(o.addon)) warnings.push(`${label}: set "comes from addon" so your change loads after vanilla.`);
       const sw = spawnWith(o.spawn);
@@ -1582,6 +1593,9 @@ class ${mod}_Live
         if (trim(m.id) && !/^\d+$/.test(trim(m.id))) warnings.push(`${label}: the Workshop ID should be the number at the end of the mod's Workshop link.`);
       });
       if (!(num(p.modded.port) > 0)) warnings.push('Modded server: set a port (2302 is the normal one).');
+      // the app writes it into serverDZ.cfg (template = "...") and start_server.bat, which only take a plain folder name
+      const mission = trim((p.world || {}).mission);
+      if (mission && !/^[A-Za-z0-9_.\-]+$/.test(mission)) errors.push(`Modded server: the map's mission folder "${mission}" can only use letters, numbers, ., - and _ (like dayzOffline.namalsk).`);
     }
     (p.vehicles || []).forEach((v, i) => {
       const label = `Vehicle ${i + 1}${trim(v.type) ? ' (' + trim(v.type) + ')' : ''}`;
